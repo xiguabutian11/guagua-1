@@ -252,7 +252,7 @@ int runSimulation(const SimulationParams& params){
 	
 	//========================测试===========================
 	vector<pair<vector<int>, double>> task_list = {
-	{{8,19}, 1},
+	{{10}, 1},
 	{{2,8,15,19}, 2},
 	{ { 2,4,8,11,15,17,19 }, 3 }
 	};
