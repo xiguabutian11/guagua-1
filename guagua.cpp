@@ -321,7 +321,7 @@ guagua::guagua(QWidget* parent)
     m_jumpCombo = new QComboBox;
     m_jumpCombo->addItem("不执行跳变优化", 0);
     m_jumpCombo->addItem("单跳变优化", 1);
-    m_jumpCombo->setCurrentIndex(1);   // 默认沿用原流程（弹窗点「是」的路径）
+    m_jumpCombo->setCurrentIndex(0);   // 默认不跳变：先出均匀管结果，跳变需手动选
     m_jumpCombo->setMinimumHeight(34);
     m_jumpCombo->setMinimumWidth(240);
 
@@ -736,7 +736,7 @@ void guagua::onStartClicked()
     SimulationParams p;
 
     // 跳变策略（界面选择，替代原仿真中途的弹窗询问）
-    p.jumpMode = m_jumpCombo ? m_jumpCombo->currentData().toInt() : 1;
+    p.jumpMode = m_jumpCombo ? m_jumpCombo->currentData().toInt() : 0;   // 兜底：不跳变
 
     // Tube working params — 必设参数（现位于仿真概览页）
     p.minfre = ui.lineEdit_3->text().toDouble();
