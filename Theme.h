@@ -123,23 +123,30 @@ inline void applyDarkTheme(QApplication& app)
         }
         QLineEdit:focus { border-color: #00C8D7; }
 
-        /* ================= 复选框 ================= */
-        QCheckBox {
+        /* ================= 下拉选择框 ================= */
+        QComboBox {
+            background-color: #171C25;
+            border: 1px solid #2E3949;
+            border-radius: 6px;
+            padding: 6px 12px;
             color: #E6EBF2;
             font-size: 11pt;
-            spacing: 10px;
         }
-        QCheckBox::indicator {
-            width: 16px;
-            height: 16px;
-            border: 1px solid #3D4A5C;
-            border-radius: 4px;
-            background-color: #171C25;
+        QComboBox:hover { border-color: #3D4A5C; }
+        QComboBox:focus { border-color: #00C8D7; }
+        QComboBox::drop-down {
+            border: none;
+            width: 26px;
         }
-        QCheckBox::indicator:hover { border-color: #55647A; }
-        QCheckBox::indicator:checked {
-            background-color: #00C8D7;
-            border-color: #00D8E8;
+        QComboBox QAbstractItemView {
+            background-color: #1F2632;
+            border: 1px solid #2E3949;
+            border-radius: 6px;
+            color: #E6EBF2;
+            selection-background-color: #0E4550;
+            selection-color: #4DD8E8;
+            outline: none;
+            padding: 4px;
         }
 
         /* ================= 分组框（卡片） ================= */

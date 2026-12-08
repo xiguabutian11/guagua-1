@@ -306,9 +306,34 @@ guagua::guagua(QWidget* parent)
     m_progressLabel->setText("等待仿真开始...");
     gl->addWidget(m_progressLabel, 1);
 
+    // ----- 跳变策略卡片（当前只有「是否」，预留多策略扩展） -----
+    auto* jumpCard = new QGroupBox("跳变策略");
+    auto* jl = new QGridLayout(jumpCard);
+    jl->setContentsMargins(12, 18, 12, 10);
+    jl->setHorizontalSpacing(12);
+    jl->setVerticalSpacing(8);
+
+    auto* jumpName = new QLabel("优化方式");
+    jumpName->setObjectName("fieldLabel");
+    m_jumpCombo = new QComboBox;
+    m_jumpCombo->addItem("不执行跳变优化", 0);
+    m_jumpCombo->addItem("单跳变优化", 1);
+    m_jumpCombo->setCurrentIndex(1);   // 默认沿用原流程（弹窗点「是」的路径）
+    m_jumpCombo->setMinimumHeight(34);
+    jl->addWidget(jumpName, 0, 0);
+    jl->addWidget(m_jumpCombo, 0, 1);
+
+    auto* jumpHint = new QLabel("均匀管扫频完成后是否继续跳变优化（后续可扩展为多策略选择）");
+    jumpHint->setObjectName("paramUnit");
+    jl->addWidget(jumpHint, 1, 0, 1, 2);
+
+    jl->setColumnStretch(0, 0);
+    jl->setColumnStretch(1, 1);
+
     ov->addWidget(ovTitle);
     ov->addWidget(ovSub);
     ov->addWidget(reqCard);
+    ov->addWidget(jumpCard);
     ov->addWidget(ui.pushButton);
     ov->addWidget(ui.groupBox, 1);
 
@@ -482,25 +507,6 @@ guagua::guagua(QWidget* parent)
         g2->setColumnStretch(2, 0);
         row->addWidget(card2, 1);
 
-        // 跳变策略 —— 原为仿真中途的 MessageBox 询问，改由界面预先勾选
-        auto* card4 = new QGroupBox("跳变策略");
-        auto* g4 = new QVBoxLayout(card4);
-        g4->setContentsMargins(12, 18, 12, 6);
-        g4->setSpacing(6);
-
-        m_jumpCheck = new QCheckBox("执行跳变优化");
-        m_jumpCheck->setChecked(true);   // 默认沿用原流程（弹窗点「是」的路径）
-        m_jumpCheck->setToolTip(
-            "勾选：均匀管扫频完成后继续跳变优化\n"
-            "取消：只计算均匀管，直接输出结果");
-        g4->addWidget(m_jumpCheck);
-
-        auto* jumpHint = new QLabel("扫频完成后是否继续");
-        jumpHint->setObjectName("paramUnit");
-        g4->addWidget(jumpHint);
-        g4->addStretch(1);
-        row->addWidget(card4, 1);
-
         l->addLayout(row);
 
         // 衰减与截断距离参数：A–B / C–D 为衰减段，B–C 为截断区
@@ -667,8 +673,8 @@ void guagua::onStartClicked()
     // ---- Read params from UI into struct ----
     SimulationParams p;
 
-    // 跳变策略（界面勾选，替代原仿真中途的弹窗询问）
-    p.jumpMode = (m_jumpCheck && m_jumpCheck->isChecked()) ? 1 : 0;
+    // 跳变策略（界面选择，替代原仿真中途的弹窗询问）
+    p.jumpMode = m_jumpCombo ? m_jumpCombo->currentData().toInt() : 1;
 
     // Tube working params — 必设参数（现位于仿真概览页）
     p.minfre = ui.lineEdit_3->text().toDouble();

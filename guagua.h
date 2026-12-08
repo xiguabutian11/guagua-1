@@ -7,7 +7,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QStackedWidget>
-#include <QCheckBox>
+#include <QComboBox>
 #include <QHash>
 #include "CrossSectionView.h"
 #include "SinglePeriodView.h"
@@ -83,7 +83,7 @@ private:
     QLabel* m_progressLabel = nullptr;
     QListWidget* m_navList = nullptr;       // 左侧导航
     QStackedWidget* m_navStack = nullptr;   // 主内容区页面栈
-    QCheckBox* m_jumpCheck = nullptr;       // 跳变策略（勾选 = 执行跳变优化）
+    QComboBox* m_jumpCombo = nullptr;       // 跳变策略（当前：不跳变 / 单跳变，后续可扩展）
     QHash<QString, QLabel*> m_val;          // 数据页数值标签（key -> label）
     CrossSectionView* m_sectionView = nullptr;  // 截面视图
     SinglePeriodView* m_singleView = nullptr;   // 单周期侧视图（螺距/线宽）
