@@ -42,6 +42,9 @@ struct SimulationParams {
     // Empty = keep the global values (resolved at runtime by detectProjectRoot())
     std::string TAUAUTO_PATH;
     std::string Projectpath;
+    // Jump strategy chosen on the GUI page (replaces the mid-run MessageBox prompt)
+    //   0 = skip jump optimization, 1 = run single-jump optimization
+    int jumpMode = 0;
 };
 
 // Locate the project root by walking up from the exe until a dir holding both

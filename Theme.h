@@ -123,6 +123,25 @@ inline void applyDarkTheme(QApplication& app)
         }
         QLineEdit:focus { border-color: #00C8D7; }
 
+        /* ================= 复选框 ================= */
+        QCheckBox {
+            color: #E6EBF2;
+            font-size: 11pt;
+            spacing: 10px;
+        }
+        QCheckBox::indicator {
+            width: 16px;
+            height: 16px;
+            border: 1px solid #3D4A5C;
+            border-radius: 4px;
+            background-color: #171C25;
+        }
+        QCheckBox::indicator:hover { border-color: #55647A; }
+        QCheckBox::indicator:checked {
+            background-color: #00C8D7;
+            border-color: #00D8E8;
+        }
+
         /* ================= 分组框（卡片） ================= */
         QGroupBox {
             background-color: #1F2632;

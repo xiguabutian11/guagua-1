@@ -7,6 +7,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QStackedWidget>
+#include <QCheckBox>
 #include <QHash>
 #include "CrossSectionView.h"
 #include "SinglePeriodView.h"
@@ -26,6 +27,9 @@ struct SimulationParams {
     // 留空 = 由 TAUAUTO 的 detectProjectRoot() 在运行时定位（两端结构体布局必须一致）
     std::string TAUAUTO_PATH;
     std::string Projectpath;
+    // 跳变策略（原为仿真中途的弹窗询问，改由界面选择）
+    //   0 = 不执行跳变优化，1 = 执行单跳变优化（多跳变待实现）
+    int jumpMode = 0;
 };
 
 struct SimProgress {
@@ -79,6 +83,7 @@ private:
     QLabel* m_progressLabel = nullptr;
     QListWidget* m_navList = nullptr;       // 左侧导航
     QStackedWidget* m_navStack = nullptr;   // 主内容区页面栈
+    QCheckBox* m_jumpCheck = nullptr;       // 跳变策略（勾选 = 执行跳变优化）
     QHash<QString, QLabel*> m_val;          // 数据页数值标签（key -> label）
     CrossSectionView* m_sectionView = nullptr;  // 截面视图
     SinglePeriodView* m_singleView = nullptr;   // 单周期侧视图（螺距/线宽）

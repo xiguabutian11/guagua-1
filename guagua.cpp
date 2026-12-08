@@ -482,6 +482,25 @@ guagua::guagua(QWidget* parent)
         g2->setColumnStretch(2, 0);
         row->addWidget(card2, 1);
 
+        // 跳变策略 —— 原为仿真中途的 MessageBox 询问，改由界面预先勾选
+        auto* card4 = new QGroupBox("跳变策略");
+        auto* g4 = new QVBoxLayout(card4);
+        g4->setContentsMargins(12, 18, 12, 6);
+        g4->setSpacing(6);
+
+        m_jumpCheck = new QCheckBox("执行跳变优化");
+        m_jumpCheck->setChecked(true);   // 默认沿用原流程（弹窗点「是」的路径）
+        m_jumpCheck->setToolTip(
+            "勾选：均匀管扫频完成后继续跳变优化\n"
+            "取消：只计算均匀管，直接输出结果");
+        g4->addWidget(m_jumpCheck);
+
+        auto* jumpHint = new QLabel("扫频完成后是否继续");
+        jumpHint->setObjectName("paramUnit");
+        g4->addWidget(jumpHint);
+        g4->addStretch(1);
+        row->addWidget(card4, 1);
+
         l->addLayout(row);
 
         // 衰减与截断距离参数：A–B / C–D 为衰减段，B–C 为截断区
@@ -647,6 +666,9 @@ void guagua::onStartClicked()
 
     // ---- Read params from UI into struct ----
     SimulationParams p;
+
+    // 跳变策略（界面勾选，替代原仿真中途的弹窗询问）
+    p.jumpMode = (m_jumpCheck && m_jumpCheck->isChecked()) ? 1 : 0;
 
     // Tube working params — 必设参数（现位于仿真概览页）
     p.minfre = ui.lineEdit_3->text().toDouble();

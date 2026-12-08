@@ -226,18 +226,15 @@ int runSimulation(const SimulationParams& params){
 	vector<SweepData> junyun_data = fre_sweep(sweep_point, bestV, LL);   //均匀管子的扫频数据作为参考组
 	plotWithPython(junyun_data, 0);
 
-	int result = MessageBoxA(
-		NULL,
-		"无跳变扫频数据已保存在序列为0的图中，判断是否执行【跳变优化】？\n\n是 = 继续计算\n否 = 跳过不计算",
-		"跳变确认",  
-		MB_YESNO | MB_ICONEXCLAMATION  
-	);
-	if (result == IDNO)
+	// 是否跳变由界面「跳变策略」选择（原为 MessageBox 弹窗询问）
+	int result = 0;
+	if (params.jumpMode <= 0)
 	{
-		std::cout << "计算结束,结果已经保留到 gain_data.txt" << std::endl;
+		std::cout << "不执行跳变优化，结果已经保留到 gain_data.txt" << std::endl;
 		writeDataToFile("gain_data.txt", jiegou, LL.tubeLength, L_L, L_L_2, junyun_data);
-		exit(EXIT_FAILURE);
+		return 0;   // 不能用 exit()，否则会终止宿主 Qt 进程
 	}
+	std::cout << "无跳变扫频数据已保存在序列为 0，继续执行跳变优化" << std::endl;
 	//-----------------获取电子速度为跳变做准备-----------------
 	SaturationResult NN_1 = best_pin1(fre, bestV, LL.optimalPin, LL.tubeLength);
 	vector<double>guanzi_speed = Get_speed(fre,NN_1.optimalPin,bestV); //中心频点的归一化速度曲线
@@ -266,8 +263,9 @@ int runSimulation(const SimulationParams& params){
 		score_array.push_back(score);
 	}
 	
-	exit(EXIT_FAILURE);
-	
+	// 单跳变评分完成（多跳变流程尚未定型），先安全返回，避免 exit() 终止宿主进程
+	return 0;
+
 	int max_seq;
 	max_seq = max_element(score_array.begin(), score_array.end()) - score_array.begin() + 1;
 	std::cout << "最高得分序列号：" << max_seq << std::endl;
