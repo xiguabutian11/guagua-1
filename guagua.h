@@ -15,6 +15,9 @@
 #include "DispersionChartView.h"
 #include "SimDatabase.h"
 #include <QDateTime>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QPushButton>
 #include <string>
 
 class HistoryPage;
@@ -75,6 +78,7 @@ private:
     void updateProgressDisplay(const SimProgress& p);
     void updateStructureLabels(const SimProgress& p);
     void updateCutoffLabels(const SimProgress& p);
+    void refreshSweepCharts();                  // 读 sweep_data_0.txt 刷新扫频曲线
     void setVal(const QString& key, double v, int prec = 3);
 
     Ui::guaguaClass ui;
@@ -90,6 +94,10 @@ private:
     TubeSideView* m_sideView = nullptr;         // 侧视图
     DispersionChartView* m_vpChart = nullptr;   // 频率-相速曲线
     DispersionChartView* m_kcChart = nullptr;   // 频率-阻抗曲线
+    DispersionChartView* m_gainChart = nullptr;  // 扫频-增益曲线
+    DispersionChartView* m_powerChart = nullptr; // 扫频-输出功率曲线
+    QLabel* m_sweepHint = nullptr;               // 扫频数据状态（点数 / 更新时间）
+    QDateTime m_sweepStamp;                      // sweep_data_0.txt 上次读入时间
     QDateTime m_outTxtStamp;                    // output.txt 上次加载时的修改时间
     SimProgress m_lastProgress;                 // 上一次刷新时的进度快照（变化才重绘）
 

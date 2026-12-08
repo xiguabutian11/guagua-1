@@ -1,4 +1,5 @@
 <RCC>
     <qresource prefix="guagua">
+        <file>resources/arrow_down.svg</file>
     </qresource>
 </RCC>

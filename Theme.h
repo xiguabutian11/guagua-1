@@ -137,6 +137,13 @@ inline void applyDarkTheme(QApplication& app)
         QComboBox::drop-down {
             border: none;
             width: 26px;
+            subcontrol-origin: padding;
+            subcontrol-position: center right;
+        }
+        QComboBox::down-arrow {
+            image: url(:/guagua/resources/arrow_down.svg);
+            width: 12px;
+            height: 12px;
         }
         QComboBox QAbstractItemView {
             background-color: #1F2632;

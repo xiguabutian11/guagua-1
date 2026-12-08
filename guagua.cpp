@@ -219,6 +219,7 @@ guagua::guagua(QWidget* parent)
                               QString::fromUtf8("单周期色散结构"),
                               QString::fromUtf8("实时色散图"),
                               QString::fromUtf8("管长 · 截断 · 衰减"),
+                              QString::fromUtf8("输出功率扫频"),
                               QString::fromUtf8("历史记录") }) {
         m_navList->addItem(t);
     }
@@ -308,10 +309,12 @@ guagua::guagua(QWidget* parent)
 
     // ----- 跳变策略卡片（当前只有「是否」，预留多策略扩展） -----
     auto* jumpCard = new QGroupBox("跳变策略");
-    auto* jl = new QGridLayout(jumpCard);
+    auto* jl = new QVBoxLayout(jumpCard);
     jl->setContentsMargins(12, 18, 12, 10);
-    jl->setHorizontalSpacing(12);
-    jl->setVerticalSpacing(8);
+    jl->setSpacing(8);
+
+    auto* jumpRow = new QHBoxLayout;
+    jumpRow->setSpacing(12);
 
     auto* jumpName = new QLabel("优化方式");
     jumpName->setObjectName("fieldLabel");
@@ -320,15 +323,16 @@ guagua::guagua(QWidget* parent)
     m_jumpCombo->addItem("单跳变优化", 1);
     m_jumpCombo->setCurrentIndex(1);   // 默认沿用原流程（弹窗点「是」的路径）
     m_jumpCombo->setMinimumHeight(34);
-    jl->addWidget(jumpName, 0, 0);
-    jl->addWidget(m_jumpCombo, 0, 1);
+    m_jumpCombo->setMinimumWidth(240);
+
+    jumpRow->addWidget(jumpName);
+    jumpRow->addWidget(m_jumpCombo);
+    jumpRow->addStretch(1);
+    jl->addLayout(jumpRow);
 
     auto* jumpHint = new QLabel("均匀管扫频完成后是否继续跳变优化（后续可扩展为多策略选择）");
     jumpHint->setObjectName("paramUnit");
-    jl->addWidget(jumpHint, 1, 0, 1, 2);
-
-    jl->setColumnStretch(0, 0);
-    jl->setColumnStretch(1, 1);
+    jl->addWidget(jumpHint);
 
     ov->addWidget(ovTitle);
     ov->addWidget(ovSub);
@@ -546,7 +550,63 @@ guagua::guagua(QWidget* parent)
         m_navStack->insertWidget(4, w);
     }
 
-    // ---------- 页 5：历史记录（SQLite 结果库） ----------
+    // ---------- 页 5：输出功率扫频（均匀管曲线 + 跳变数据文件夹） ----------
+    {
+        auto* w = new QWidget;
+        auto* l = new QVBoxLayout(w);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSpacing(14);
+
+        auto* t = new QLabel("输出功率扫频");
+        t->setObjectName("pageTitle");
+        l->addWidget(t);
+
+        auto* hint = new QLabel(
+            "均匀管（无跳变）的扫频结果，取自 tiaobian_try/sweep_data_0.txt；"
+            "各跳变算例的曲线与图按序号存放在同一文件夹");
+        hint->setObjectName("pageSubtitle");
+        hint->setWordWrap(true);
+        l->addWidget(hint);
+
+        // 两张曲线：增益 / 输出功率（x 轴均为频率）
+        auto* charts = new QHBoxLayout;
+        charts->setSpacing(16);
+        m_gainChart = new DispersionChartView(QStringLiteral("增益 — 频率"),
+                                              QStringLiteral("增益 (dB)"),
+                                              QColor(0x00, 0xC8, 0xD7), w);
+        m_powerChart = new DispersionChartView(QStringLiteral("输出功率 — 频率"),
+                                               QStringLiteral("输出功率 (W)"),
+                                               QColor(0xFF, 0xC5, 0x3D), w);
+        charts->addWidget(m_gainChart, 1);
+        charts->addWidget(m_powerChart, 1);
+        l->addLayout(charts, 1);
+
+        // 底部：打开跳变数据文件夹 + 数据状态
+        auto* bar = new QHBoxLayout;
+        bar->setSpacing(12);
+
+        auto* openBtn = new QPushButton("打开跳变数据文件夹");
+        openBtn->setObjectName("ghostBtn");
+        openBtn->setCursor(Qt::PointingHandCursor);
+        openBtn->setMinimumHeight(38);
+        connect(openBtn, &QPushButton::clicked, this, []() {
+            const QString dir = projectRoot()
+                + QStringLiteral("/TAUAUTO/SESAN1/SESAN/tiaobian_try");
+            QDir().mkpath(dir);   // 还没跑过仿真时目录可能不存在
+            QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+        });
+
+        m_sweepHint = new QLabel("尚无扫频数据");
+        m_sweepHint->setObjectName("paramUnit");
+
+        bar->addWidget(openBtn);
+        bar->addWidget(m_sweepHint, 1);
+        l->addLayout(bar);
+
+        m_navStack->insertWidget(5, w);
+    }
+
+    // ---------- 页 6：历史记录（SQLite 结果库） ----------
     {
         m_db = new SimDatabase;
         QString dbErr;
@@ -561,7 +621,7 @@ guagua::guagua(QWidget* parent)
         }
 
         m_history = new HistoryPage(m_db);
-        m_navStack->insertWidget(5, m_history);
+        m_navStack->insertWidget(6, m_history);
     }
 
     // =============================================================
@@ -642,6 +702,8 @@ guagua::guagua(QWidget* parent)
     connect(m_dbTimer, &QTimer::timeout, this, &guagua::checkGainData);
     m_dbTimer->start();
     checkGainData();      // 启动先收一次（sha 去重，重复启动不会重复入库）
+
+    refreshSweepCharts(); // 启动时先显示上一次的扫频曲线
 }
 
 guagua::~guagua()
@@ -783,6 +845,54 @@ void guagua::setVal(const QString& key, double v, int prec)
                               : QStringLiteral("—"));
 }
 
+// 读 tiaobian_try/sweep_data_0.txt（均匀管无跳变扫频结果），刷新两张曲线
+// 文件格式：每行「频率(GHz) 增益(dB) 输出功率(W)」，由 TAUAUTO 的 plotWithPython 写入
+void guagua::refreshSweepCharts()
+{
+    if (!m_gainChart || !m_powerChart) return;
+
+    const QString path = projectRoot()
+        + QStringLiteral("/TAUAUTO/SESAN1/SESAN/tiaobian_try/sweep_data_0.txt");
+    QFileInfo fi(path);
+    if (!fi.exists()) return;
+    if (fi.lastModified() == m_sweepStamp) return;   // 没有更新，直接跳过
+    m_sweepStamp = fi.lastModified();
+
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+
+    QVector<QPointF> gains, powers;
+    QTextStream in(&f);
+    while (!in.atEnd()) {
+        const QStringList tok = in.readLine().trimmed().split(
+            QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+        if (tok.size() < 3) continue;
+        bool okF = false, okG = false, okP = false;
+        const double fv = tok[0].toDouble(&okF);
+        const double g  = tok[1].toDouble(&okG);
+        const double pw = tok[2].toDouble(&okP);
+        if (!okF || !okG || !okP) continue;
+        gains.append(QPointF(fv, g));
+        powers.append(QPointF(fv, pw));
+    }
+    if (gains.size() < 2) return;   // 半截文件：丢弃，保留旧曲线
+
+    m_gainChart->setData(gains);
+    m_powerChart->setData(powers);
+
+    // 必设参数里的工作频段 → 图内高亮
+    const double fmin = ui.lineEdit_3->text().toDouble();
+    const double fmax = ui.lineEdit_4->text().toDouble();
+    m_gainChart->setFreqRange(fmin, fmax);
+    m_powerChart->setFreqRange(fmin, fmax);
+
+    if (m_sweepHint) {
+        m_sweepHint->setText(QString("%1 个频点 · %2 更新")
+            .arg(gains.size())
+            .arg(fi.lastModified().toString("HH:mm:ss")));
+    }
+}
+
 void guagua::pollProgress()
 {
     const SimProgress& p = simProgress;
@@ -803,6 +913,9 @@ void guagua::pollProgress()
             }
         }
     }
+
+    // 均匀管扫频曲线：sweep_data_0.txt 有更新时重读（放在提前返回之前）
+    refreshSweepCharts();
 
     // 数值有变化才重绘两个视图
     if (sameProgress(p, m_lastProgress)) return;
