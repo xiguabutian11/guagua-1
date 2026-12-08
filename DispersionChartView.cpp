@@ -99,7 +99,9 @@ void DispersionChartView::paintEvent(QPaintEvent*)
         p.setFont(fEmpty);
         p.setPen(kEmptyText);
         p.drawText(plot, Qt::AlignCenter,
-                   QStringLiteral("暂无数据\n运行仿真后自动加载"));
+                   m_emptyText.isEmpty()
+                       ? QStringLiteral("暂无数据\n运行仿真后自动加载")
+                       : m_emptyText);
         return;
     }
 
@@ -110,6 +112,10 @@ void DispersionChartView::paintEvent(QPaintEvent*)
         ymin = std::min(ymin, d.y()); ymax = std::max(ymax, d.y());
     }
     if (xmax - xmin < 1e-9) { xmax += 0.5; xmin -= 0.5; }
+    if (m_hasX) {   // 与其他图共用频率轴：取并集，避免上下两组曲线尺度不一致
+        xmin = std::min(xmin, m_xMin);
+        xmax = std::max(xmax, m_xMax);
+    }
     if (ymax - ymin < 1e-9) { const double e = std::max(1e-3, qAbs(ymax) * 0.1); ymax += e; ymin -= e; }
     const double xPad = (xmax - xmin) * 0.05, yPad = (ymax - ymin) * 0.08;
     xmin -= xPad; xmax += xPad; ymin -= yPad; ymax += yPad;

@@ -16,9 +16,11 @@ int main(int argc, char** argv)
     const QString out = (argc > 1) ? QString::fromLocal8Bit(argv[1])
                                    : QStringLiteral("uipreview.png");
     const int page = (argc > 2) ? atoi(argv[2]) : 5;
+    const int ww = (argc > 3) ? atoi(argv[3]) : 1280;
+    const int hh = (argc > 4) ? atoi(argv[4]) : 860;
 
     guagua w;
-    w.resize(1280, 860);
+    w.resize(ww, hh);
     w.show();
 
     if (auto* nav = w.findChild<QListWidget*>(QStringLiteral("navList")))

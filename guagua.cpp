@@ -562,24 +562,67 @@ guagua::guagua(QWidget* parent)
         l->addWidget(t);
 
         auto* hint = new QLabel(
-            "均匀管（无跳变）的扫频结果，取自 tiaobian_try/sweep_data_0.txt；"
-            "各跳变算例的曲线与图按序号存放在同一文件夹");
+            "两组结果上下对照：上方为均匀管（无跳变，sweep_data_0.txt），"
+            "下方为单跳变优化（sweep_data_1.txt）；更多跳变算例的曲线与图按序号存放在同一文件夹");
         hint->setObjectName("pageSubtitle");
         hint->setWordWrap(true);
         l->addWidget(hint);
 
-        // 两张曲线：增益 / 输出功率（x 轴均为频率）
-        auto* charts = new QHBoxLayout;
-        charts->setSpacing(16);
-        m_gainChart = new DispersionChartView(QStringLiteral("增益 — 频率"),
-                                              QStringLiteral("增益 (dB)"),
-                                              QColor(0x00, 0xC8, 0xD7), w);
-        m_powerChart = new DispersionChartView(QStringLiteral("输出功率 — 频率"),
-                                               QStringLiteral("输出功率 (W)"),
-                                               QColor(0xFF, 0xC5, 0x3D), w);
-        charts->addWidget(m_gainChart, 1);
-        charts->addWidget(m_powerChart, 1);
-        l->addLayout(charts, 1);
+        // 一行 = 一个算例：左侧增益、右侧输出功率，x 轴均为频率
+        // 标题前的圆点用该行增益曲线的颜色，便于和图例对应
+        auto makeSweepRow = [&](const QString& caption, const QColor& dotColor,
+                                const QColor& gainColor, const QColor& powerColor,
+                                const QString& emptyText,
+                                DispersionChartView** gainOut,
+                                DispersionChartView** powerOut) -> QWidget*
+        {
+            auto* box = new QWidget;
+            auto* v = new QVBoxLayout(box);
+            v->setContentsMargins(0, 0, 0, 0);
+            v->setSpacing(6);
+
+            auto* head = new QHBoxLayout;
+            head->setSpacing(8);
+            auto* dot = new QLabel;
+            dot->setFixedSize(8, 8);
+            dot->setStyleSheet(QString("background:%1;border-radius:4px;").arg(dotColor.name()));
+            auto* cap = new QLabel(caption);
+            cap->setStyleSheet("color:#B6C0CF;font-size:11pt;font-weight:600;");
+            head->addWidget(dot);
+            head->addWidget(cap);
+            head->addStretch(1);
+            v->addLayout(head);
+
+            auto* charts = new QHBoxLayout;
+            charts->setSpacing(16);
+            auto* g = new DispersionChartView(QStringLiteral("增益 — 频率"),
+                                              QStringLiteral("增益 (dB)"), gainColor, box);
+            auto* pw = new DispersionChartView(QStringLiteral("输出功率 — 频率"),
+                                               QStringLiteral("输出功率 (W)"), powerColor, box);
+            g->setEmptyText(emptyText);
+            pw->setEmptyText(emptyText);
+            charts->addWidget(g, 1);
+            charts->addWidget(pw, 1);
+            v->addLayout(charts, 1);
+
+            *gainOut = g;
+            *powerOut = pw;
+            return box;
+        };
+
+        // 上：均匀管（无跳变）
+        l->addWidget(makeSweepRow(
+            QStringLiteral("均匀管（无跳变） · sweep_data_0.txt"),
+            QColor(0x00, 0xC8, 0xD7), QColor(0x00, 0xC8, 0xD7), QColor(0xFF, 0xC5, 0x3D),
+            QStringLiteral("暂无数据\n运行仿真后自动加载"),
+            &m_gainChart, &m_powerChart), 1);
+
+        // 下：单跳变优化
+        l->addWidget(makeSweepRow(
+            QStringLiteral("单跳变优化 · sweep_data_1.txt"),
+            QColor(0xA7, 0x8B, 0xFA), QColor(0xA7, 0x8B, 0xFA), QColor(0x3D, 0xD6, 0x8C),
+            QStringLiteral("尚未生成跳变数据\n选「单跳变优化」并运行后自动加载"),
+            &m_gainChart1, &m_powerChart1), 1);
 
         // 底部：打开跳变数据文件夹 + 数据状态
         auto* bar = new QHBoxLayout;
@@ -845,21 +888,16 @@ void guagua::setVal(const QString& key, double v, int prec)
                               : QStringLiteral("—"));
 }
 
-// 读 tiaobian_try/sweep_data_0.txt（均匀管无跳变扫频结果），刷新两张曲线
+// 读单个 sweep_data 文件并刷新对应两张曲线
 // 文件格式：每行「频率(GHz) 增益(dB) 输出功率(W)」，由 TAUAUTO 的 plotWithPython 写入
-void guagua::refreshSweepCharts()
+// 返回频点数；文件打不开或点数不足（半截文件）返回 -1，此时不改动视图
+int guagua::loadSweepFile(const QString& path, DispersionChartView* gainChart,
+                          DispersionChartView* powerChart, double* fLo, double* fHi)
 {
-    if (!m_gainChart || !m_powerChart) return;
-
-    const QString path = projectRoot()
-        + QStringLiteral("/TAUAUTO/SESAN1/SESAN/tiaobian_try/sweep_data_0.txt");
-    QFileInfo fi(path);
-    if (!fi.exists()) return;
-    if (fi.lastModified() == m_sweepStamp) return;   // 没有更新，直接跳过
-    m_sweepStamp = fi.lastModified();
+    if (!gainChart || !powerChart) return -1;
 
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return -1;
 
     QVector<QPointF> gains, powers;
     QTextStream in(&f);
@@ -875,22 +913,77 @@ void guagua::refreshSweepCharts()
         gains.append(QPointF(fv, g));
         powers.append(QPointF(fv, pw));
     }
-    if (gains.size() < 2) return;   // 半截文件：丢弃，保留旧曲线
+    if (gains.size() < 2) return -1;   // 半截文件：丢弃，保留旧曲线
 
-    m_gainChart->setData(gains);
-    m_powerChart->setData(powers);
+    gainChart->setData(gains);
+    powerChart->setData(powers);
 
     // 必设参数里的工作频段 → 图内高亮
     const double fmin = ui.lineEdit_3->text().toDouble();
     const double fmax = ui.lineEdit_4->text().toDouble();
-    m_gainChart->setFreqRange(fmin, fmax);
-    m_powerChart->setFreqRange(fmin, fmax);
+    gainChart->setFreqRange(fmin, fmax);
+    powerChart->setFreqRange(fmin, fmax);
 
-    if (m_sweepHint) {
-        m_sweepHint->setText(QString("%1 个频点 · %2 更新")
-            .arg(gains.size())
-            .arg(fi.lastModified().toString("HH:mm:ss")));
+    if (fLo || fHi) {   // 回传本文件实际覆盖的频率范围（取首个与末个采样点即可）
+        double lo = gains.first().x(), hi = gains.first().x();
+        for (const QPointF& d : gains) {
+            lo = std::min(lo, d.x());
+            hi = std::max(hi, d.x());
+        }
+        if (fLo) *fLo = lo;
+        if (fHi) *fHi = hi;
     }
+
+    return gains.size();
+}
+
+// 轮询 tiaobian_try/sweep_data_0.txt（均匀管）与 sweep_data_1.txt（单跳变）
+// 按修改时间判断是否需要重读，仿真跑动时曲线会跟着刷新
+void guagua::refreshSweepCharts()
+{
+    if (!m_gainChart || !m_powerChart) return;
+
+    const QString dir = projectRoot()
+        + QStringLiteral("/TAUAUTO/SESAN1/SESAN/tiaobian_try");
+    bool changed = false;
+
+    auto tryLoad = [&](const QString& name, DispersionChartView* g, DispersionChartView* pw,
+                       QDateTime& stamp, int& count, double& lo, double& hi) {
+        const QFileInfo fi(dir + QLatin1Char('/') + name);
+        if (!fi.exists()) return;                     // 还没生成，保持占位
+        if (fi.lastModified() == stamp) return;       // 没有更新
+        stamp = fi.lastModified();
+        const int n = loadSweepFile(fi.filePath(), g, pw, &lo, &hi);
+        if (n > 0) { count = n; changed = true; }
+    };
+
+    tryLoad(QStringLiteral("sweep_data_0.txt"), m_gainChart, m_powerChart,
+            m_sweepStamp, m_sweepN0, m_f0Min, m_f0Max);
+    tryLoad(QStringLiteral("sweep_data_1.txt"), m_gainChart1, m_powerChart1,
+            m_sweepStamp1, m_sweepN1, m_f1Min, m_f1Max);
+
+    if (!changed || !m_sweepHint) return;
+
+    // 上下两组共用同一频率轴，否则并排看曲线会因尺度不同而误判
+    double lo = 1e300, hi = -1e300;
+    if (m_f0Max > 0) { lo = std::min(lo, m_f0Min); hi = std::max(hi, m_f0Max); }
+    if (m_f1Max > 0) { lo = std::min(lo, m_f1Min); hi = std::max(hi, m_f1Max); }
+    if (hi > lo) {
+        for (DispersionChartView* c : { m_gainChart, m_powerChart, m_gainChart1, m_powerChart1 })
+            if (c) c->setXRange(lo, hi);
+    }
+
+    QString txt = m_sweepN0 > 0
+        ? QStringLiteral("均匀管 %1 点").arg(m_sweepN0)
+        : QStringLiteral("均匀管暂无");
+    txt += m_sweepN1 > 0
+        ? QStringLiteral(" · 单跳变 %1 点").arg(m_sweepN1)
+        : QStringLiteral(" · 单跳变暂无");
+
+    const QDateTime latest = m_sweepStamp1 > m_sweepStamp ? m_sweepStamp1 : m_sweepStamp;
+    if (latest.isValid())
+        txt += QStringLiteral(" · %1 更新").arg(latest.toString("HH:mm:ss"));
+    m_sweepHint->setText(txt);
 }
 
 void guagua::pollProgress()

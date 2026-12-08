@@ -78,7 +78,12 @@ private:
     void updateProgressDisplay(const SimProgress& p);
     void updateStructureLabels(const SimProgress& p);
     void updateCutoffLabels(const SimProgress& p);
-    void refreshSweepCharts();                  // 读 sweep_data_0.txt 刷新扫频曲线
+    void refreshSweepCharts();                  // 读 sweep_data_0/1.txt 刷新扫频曲线
+    // 读单个 sweep_data 文件；成功返回频点数，失败返回 -1（不改动视图）
+    // fLo/fHi 回传该文件覆盖的频率范围（GHz），用于多图共用横轴
+    int  loadSweepFile(const QString& path, DispersionChartView* gainChart,
+                       DispersionChartView* powerChart,
+                       double* fLo = nullptr, double* fHi = nullptr);
     void setVal(const QString& key, double v, int prec = 3);
 
     Ui::guaguaClass ui;
@@ -94,10 +99,17 @@ private:
     TubeSideView* m_sideView = nullptr;         // 侧视图
     DispersionChartView* m_vpChart = nullptr;   // 频率-相速曲线
     DispersionChartView* m_kcChart = nullptr;   // 频率-阻抗曲线
-    DispersionChartView* m_gainChart = nullptr;  // 扫频-增益曲线
-    DispersionChartView* m_powerChart = nullptr; // 扫频-输出功率曲线
+    DispersionChartView* m_gainChart = nullptr;  // 扫频-增益曲线（均匀管）
+    DispersionChartView* m_powerChart = nullptr; // 扫频-输出功率曲线（均匀管）
+    DispersionChartView* m_gainChart1 = nullptr; // 扫频-增益曲线（单跳变）
+    DispersionChartView* m_powerChart1 = nullptr;// 扫频-输出功率曲线（单跳变）
     QLabel* m_sweepHint = nullptr;               // 扫频数据状态（点数 / 更新时间）
     QDateTime m_sweepStamp;                      // sweep_data_0.txt 上次读入时间
+    QDateTime m_sweepStamp1;                     // sweep_data_1.txt 上次读入时间
+    int m_sweepN0 = 0;                           // sweep_data_0 频点数（0 = 无数据）
+    int m_sweepN1 = 0;                           // sweep_data_1 频点数（0 = 无数据）
+    double m_f0Min = 0.0, m_f0Max = 0.0;         // 均匀管频率范围（0 = 未知）
+    double m_f1Min = 0.0, m_f1Max = 0.0;         // 单跳变频率范围（0 = 未知）
     QDateTime m_outTxtStamp;                    // output.txt 上次加载时的修改时间
     SimProgress m_lastProgress;                 // 上一次刷新时的进度快照（变化才重绘）
 
