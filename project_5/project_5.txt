@@ -1,0 +1,17 @@
+[project name]
+project_5
+
+[creation time]
+2025_03_10_16_18_21
+
+[last save time]
+2025_11_05_15_50_26
+
+[calculation groups]
+interaction_1
+
+[parameter file path]
+paramsAndUnits\parameter.csv
+
+[unit file path]
+paramsAndUnits\unit.json

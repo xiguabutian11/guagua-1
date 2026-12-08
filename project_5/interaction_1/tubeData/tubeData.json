@@ -1,0 +1,11 @@
+{
+	"current" : 0.10000000000000001,
+	"fullOutput" : 0,
+	"harmonic" : 3,
+	"interstep" : 0.39000000000000001,
+	"numsOfE" : 96,
+	"outForCollector" : 0,
+	"stability" : 0,
+	"tubeLength" : 220.61000000000001,
+	"voltage" : 10150
+}

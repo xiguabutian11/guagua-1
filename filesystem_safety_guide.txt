@@ -1,0 +1,193 @@
+================================================================================
+  C++ std::filesystem 安全隐患与修复指南
+================================================================================
+
+适用范围: MSVC (Visual Studio 2022+) / C++17 及以上
+问题表现: 调试时 _Throw_fs_error 断点 / 不调试时 abort() has been called 崩溃
+
+
+一、问题根因
+================================================================================
+
+MSVC 的 <filesystem> 实现中，以下函数默认会抛出 filesystem_error 异常：
+
+  - create_directory(path)       创建单层目录
+  - create_directories(path)     递归创建目录
+  - remove(path)                 删除文件
+  - remove_all(path)             递归删除目录
+  - copy(path)                   复制文件/目录
+  - exists(path)                 路径是否存在（极少抛，但可能）
+  - current_path()               获取当前工作路径
+  - file_size(path)              获取文件大小
+
+如果不加 try-catch 保护，异常会沿着调用栈逃逸：
+
+  主线程逃逸  → std::terminate() → abort() → "abort() has been called" 弹窗
+  子线程逃逸  → std::terminate() → abort() → 同上（即使线程池有包装也可能静默吞掉）
+
+
+二、修复方案（按优先级排列）
+================================================================================
+
+方案 A（推荐）: 使用 std::error_code 重载 —— 不抛异常
+-------------------------------------------------------------------------------
+每个抛异常的 filesystem 函数都有一个接受 std::error_code& 的 noexcept 重载版本。
+
+错误示例:
+  fs::create_directories(path);           // 失败时抛异常
+  fs::remove_all(path);                    // 失败时抛异常
+  fs::create_directory(path);              // 失败时抛异常
+
+正确示例:
+  std::error_code ec;
+  fs::create_directories(path, ec);        // 失败时设置 ec，不抛异常
+  if (ec) {
+      std::cerr << "create_directories failed: " << ec.message() << "\n";
+      return false;  // 或其他错误处理
+  }
+
+  fs::remove_all(path, ec);
+  if (ec) {
+      std::cerr << "remove_all failed: " << ec.message() << "\n";
+      // 处理错误
+  }
+
+
+方案 B: try-catch（适合需要区分不同错误的场景）
+-------------------------------------------------------------------------------
+try {
+    fs::create_directories(path);
+    return true;
+} catch (const std::filesystem::filesystem_error& e) {
+    std::cerr << "filesystem error: " << e.what() << "\n";
+    return false;
+} catch (const std::exception& e) {
+    std::cerr << "unexpected error: " << e.what() << "\n";
+    return false;
+}
+
+
+方案 C: 删除重试（针对 remove_all 被占用的情况）
+-------------------------------------------------------------------------------
+Windows 下偶尔有文件被防病毒/索引服务短暂占用，remove_all 会失败。
+增加重试机制可以避免这类偶发问题：
+
+static bool remove_all_with_retry(const fs::path& p, int retries = 5,
+                                   std::chrono::milliseconds wait = std::chrono::milliseconds(200)) {
+    std::error_code ec;
+    for (int i = 0; i < retries; ++i) {
+        fs::remove_all(p, ec);
+        if (!ec) return true;
+        std::cerr << "remove_all attempt " << (i + 1) << " failed: " << ec.message() << "\n";
+        std::this_thread::sleep_for(wait);
+    }
+    return false;
+}
+
+
+三、必须检查的高危场景
+================================================================================
+
+按风险等级排列：
+
+🔴 高危: 线程池/子线程中的 filesystem 操作
+   - 子线程中未被捕获的异常会直接导致 std::terminate()
+   - 线程池（如 BS::thread_pool, ThreadPool 等）即使内部有 catch，future 被丢弃后异常静默丢失
+   - 修复: 任务函数内部用 error_code 重载或加 try-catch
+
+🔴 高危: main() 或顶层入口函数中的 filesystem 操作
+   - 无保护的异常直接终止整个程序
+   - 修复: 用 error_code 重载，失败时 return 错误码
+
+🟡 中危: 循环/批量操作中的 filesystem 操作
+   - for (auto& entry : fs::directory_iterator(path)) { fs::remove(entry); }
+   - 一个文件失败可能导致整个批次中断
+   - 修复: 每个操作独立用 error_code，记录失败项继续处理
+
+🟡 中危: 返回 bool 但实际抛异常的函数
+   - create_directories(path) 返回 bool 表示"是否创建了新目录"
+   - 但它不返回 false 表示失败，而是直接抛异常！
+   - 修复: 用 create_directories(path, ec) 重载
+
+🟢 低危: 带保护的操作
+   - 已有 try-catch 包裹的 create_directories（如本项目的 newEmptyFolder）
+   - 但在调试器中仍会触发 _Throw_fs_error 断点（首次机会异常）
+   - 修复建议: 直接改成 error_code 重载，调试体验更好
+
+
+四、Visual Studio 调试器设置
+================================================================================
+
+即使异常被正确捕获，VS 调试器默认也会在"首次机会异常"处中断。
+
+关闭方法:
+  调试 → 窗口 → 异常设置 → 取消勾选 "C++ Exceptions"
+
+或者在项目的 .vcxproj 文件中添加（不推荐，仅作参考）:
+  <ClCompile>
+    <ExceptionHandling>Sync</ExceptionHandling>   <!-- /EHs -->
+  </ClCompile>
+
+
+五、检查清单（给 Claude 用的审计指令）
+================================================================================
+
+在另一个项目中，让 Claude 执行以下搜索来审计：
+
+1. 找出所有 filesystem 抛异常调用:
+   grep -rn "filesystem::create_directory\|filesystem::create_directories\|filesystem::remove\|filesystem::remove_all\|filesystem::copy" --include="*.cpp" --include="*.h"
+
+2. 检查是否使用了 error_code 重载:
+   看调用中是否有 ", ec)" 或 ", std::error_code"
+   如果没有，标记为需要修复
+
+3. 检查是否被 try-catch 包裹:
+   看调用是否在 try { } catch(const std::filesystem::filesystem_error&) { } 块内
+
+4. 检查调用位置:
+   - 在 main() 中? → 🔴 必须修复
+   - 在线程池任务中? → 🔴 必须修复
+   - 在循环中? → 🟡 建议修复
+   - 已有 try-catch? → 🟢 可选修复（改成 error_code 体验更好）
+
+5. 修复模板:
+   原:  std::filesystem::create_directories(path);
+   改:  std::error_code ec;
+        std::filesystem::create_directories(path, ec);
+        if (ec) {
+            std::cerr << "create_directories failed: " << path << " - " << ec.message() << "\n";
+            return /* 适当的错误返回值 */;
+        }
+
+
+六、本项目中实际修复的文件
+================================================================================
+
+文件                                   问题                              修复方式
+--------------------------------------------------------------------------------
+main.cpp                               remove_all / create_directory       error_code + 重试
+tauLib/sources/TauInteraction.cpp      create_directories ×2              error_code
+filesReadAndWrite/fileWriting.cpp      create_directories / remove        error_code
+projManage/projManage.cpp              create_directories                 try-catch（已有，安全）
+
+
+七、快捷审计提示词（粘贴给 Claude 用）
+================================================================================
+
+以下是一个可以直接粘贴给 Claude 的提示词：
+
+---
+请审计本项目所有 C++ 源文件中 std::filesystem 操作的安全性。
+关注以下函数是否使用了抛异常的版本（没有 std::error_code 参数）且没有被 try-catch 保护:
+  - create_directory / create_directories
+  - remove / remove_all
+  - copy / copy_file
+  - exists / is_directory / is_regular_file
+
+对每个问题调用，输出:
+  1. 文件路径和行号
+  2. 风险等级（高/中/低，标准见上面第三节）
+  3. 建议的修复代码
+
+修复原则: 优先使用 std::error_code 重载，而不是 try-catch。
+---

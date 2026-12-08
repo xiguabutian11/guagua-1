@@ -1,0 +1,36 @@
+{
+   "calSetting" : [
+      {
+         "name" : "sequence_1",
+         "par" : [
+            {
+               "array" : [ 16.0 ],
+               "sign" : "frequency",
+               "stateSign" : 0
+            },
+            {
+               "array" : [ 0.33333333333333331 ],
+               "sign" : "i",
+               "stateSign" : 0
+            },
+            {
+               "array" : [ 0.01 ],
+               "sign" : "pin",
+               "stateSign" : 1
+            },
+            {
+               "array" : [ 12200.0 ],
+               "sign" : "v1",
+               "stateSign" : 0
+            }
+         ],
+         "soloCal" : 0
+      }
+   ],
+   "centerFreq" : {
+      "freq" : 17.699999999999999,
+      "pin" : 0.29999999999999999,
+      "pin_1" : 0.0,
+      "pin_2" : 0.0
+   }
+}

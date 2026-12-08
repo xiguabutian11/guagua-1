@@ -1,0 +1,23 @@
+﻿
+a - internal radius of helix, 0.72046inf
+b-externa radius of helix, 1.001515inf
+L-helix pitch, 1.103047inf
+c-wall radius, 3.27898inf
+g-radius of load, 1.392019inf
+del- helix width, 0.330914inf
+eps, 3.8
+ratio, 1
+fir,70
+correction factor, 1.0
+number of loads, 3
+m-number of points for description rods, 6
+coordinats of points(m*3 value)
+0.000000	1.001515	0.000000
+0.190288	1.001515	0.000000
+0.190288	2.367994	0.000000
+0.440667	2.367994	0.000000
+0.440667	3.278980	0.000000
+0.000000	3.278980	0.000000
+
+
+

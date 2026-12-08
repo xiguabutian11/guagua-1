@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="guagua.vcxproj" Id="5b901c76-6216-4d42-8489-e2705d2f76ef" />
+  <Project Path="TAUAUTO\TAUAUTO.vcxproj" Id="14e4cc03-86ff-413c-8df3-becc407fc1ef" />
+</Solution>

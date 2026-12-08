@@ -1,0 +1,24 @@
+{
+   "cutOffs" : [
+      {
+         "begin" : 32.69,
+         "end" : 36.69
+      }
+   ],
+   "lossSegs" : [
+      {
+         "begin" : 26.69,
+         "defaultDistriType" : 0,
+         "defaultdB" : 24.0,
+         "end" : 32.69,
+         "lossType" : 0
+      },
+      {
+         "begin" : 36.69,
+         "defaultDistriType" : 1,
+         "defaultdB" : 24.0,
+         "end" : 42.69,
+         "lossType" : 0
+      }
+   ]
+}

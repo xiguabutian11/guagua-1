@@ -1,0 +1,890 @@
+﻿#include "guagua.h"
+#include "HistoryPage.h"
+#include "GainDataReader.h"
+#include <QMessageBox>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QButtonGroup>
+#include <QFrame>
+#include <QGridLayout>
+#include <QFile>
+#include <QFileInfo>
+#include <QDir>
+#include <QCoreApplication>
+#include <QTextStream>
+#include <QRegularExpression>
+#include <QDebug>
+#include <algorithm>
+#include <Windows.h>
+
+// Defined in TAUAUTO project (TAUAUTO/main.cpp, TAUAUTO/data_globals.cpp)
+extern int runSimulation(const SimulationParams& params);
+extern SimProgress simProgress;
+
+// ====================== 色散曲线数据（output.txt） ======================
+// 与 TAUAUTO 的 detectProjectRoot() 同一判据：从 exe 目录向上找「含 TAUAUTO + project_5」的目录，
+// 因此换盘符 / 换机器都无需改代码。
+// 文件格式：一行表头 + 每行 "f vp phi kc alpha"
+static QString projectRoot()
+{
+    QDir d(QCoreApplication::applicationDirPath());
+    for (int up = 0; up < 5; ++up) {
+        if (QDir(d.filePath(QStringLiteral("TAUAUTO"))).exists()
+            && QDir(d.filePath(QStringLiteral("project_5"))).exists())
+            return d.absolutePath();
+        if (!d.cdUp()) break;
+    }
+    return QDir::currentPath();
+}
+
+static const QString& outputTxtPath()
+{
+    static const QString p =
+        projectRoot() + QStringLiteral("/TAUAUTO/SESAN1/SESAN/output.txt");
+    return p;
+}
+
+// 解析失败/写一半的行直接跳过；文件不完整时保留旧曲线
+static void loadDispersion(QVector<QPointF>& vpPts, QVector<QPointF>& kcPts)
+{
+    QFile f(outputTxtPath());
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+
+    QVector<QPointF> vps, kcs;
+    QTextStream in(&f);
+    const QString first = in.readLine();    // 表头
+    Q_UNUSED(first);
+    while (!in.atEnd()) {
+        const QStringList tok = in.readLine().trimmed().split(QRegularExpression("\\s+"),
+                                                              Qt::SkipEmptyParts);
+        if (tok.size() < 5) continue;
+        bool okF = false, okVp = false, okKc = false;
+        const double fv  = tok[0].toDouble(&okF);
+        const double vp  = tok[1].toDouble(&okVp);
+        const double kc  = tok[3].toDouble(&okKc);
+        if (!okF || !okVp || !okKc) continue;
+        vps.append(QPointF(fv, vp));
+        kcs.append(QPointF(fv, kc));
+    }
+    if (vps.size() < 2) return;             // 半截文件：丢弃，保留旧数据
+
+    std::sort(vps.begin(), vps.end(), [](const QPointF& a, const QPointF& b) { return a.x() < b.x(); });
+    std::sort(kcs.begin(), kcs.end(), [](const QPointF& a, const QPointF& b) { return a.x() < b.x(); });
+    vpPts = vps;
+    kcPts = kcs;
+}
+
+// ====================== 结果库：gain_data.txt 位置 ======================
+// writeDataToFile("gain_data.txt", ...) 写的是相对路径，落点跟着进程工作目录走。
+// 因此在几个候选位置里挑“最后被修改过”的那份，避免因为工作目录不同而漏记。
+static QString resolveGainDataPath()
+{
+    QStringList cands;
+    cands << QDir::currentPath() + QStringLiteral("/gain_data.txt");
+    cands << QCoreApplication::applicationDirPath() + QStringLiteral("/gain_data.txt");
+    cands << QFileInfo(outputTxtPath()).absolutePath() + QStringLiteral("/gain_data.txt");
+
+    QString best;
+    QDateTime bestTs;
+    for (const QString& c : cands) {
+        QFileInfo fi(c);
+        if (!fi.exists()) continue;
+        if (best.isEmpty() || fi.lastModified() > bestTs) {
+            best   = c;
+            bestTs = fi.lastModified();
+        }
+    }
+    return best;
+}
+
+namespace {
+// 只比较界面上真正用到的字段，避免每 200ms 无谓重绘
+bool sameProgress(const SimProgress& a, const SimProgress& b)
+{
+    return a.Ra == b.Ra && a.Rb == b.Rb && a.L == b.L && a.Rc == b.Rc && a.Rg == b.Rg
+        && a.width == b.width && a.angle == b.angle
+        && a.bestV == b.bestV && a.tubeLength == b.tubeLength && a.tubeType == b.tubeType
+        && a.stage == b.stage
+        && a.L_cut1 == b.L_cut1 && a.L_cut2 == b.L_cut2
+        && a.att1_A == b.att1_A && a.att1_B == b.att1_B
+        && a.att1_C == b.att1_C && a.att1_D == b.att1_D
+        && a.att2_A == b.att2_A && a.att2_B == b.att2_B
+        && a.att2_C == b.att2_C && a.att2_D == b.att2_D;
+}
+} // namespace
+
+// ====================== SimulationThread ======================
+void SimulationThread::run() {
+    // Allocate a console window so simulation's std::cout/cerr output is visible
+    if (AllocConsole()) {
+        FILE* f;
+        freopen_s(&f, "CONOUT$", "w", stdout);
+        freopen_s(&f, "CONOUT$", "w", stderr);
+        freopen_s(&f, "CONIN$",  "r", stdin);
+    }
+
+    int result = runSimulation(m_params);
+    emit finished(result);
+}
+
+// ====================== guagua main window ======================
+guagua::guagua(QWidget* parent)
+    : QMainWindow(parent)
+{
+    ui.setupUi(this);
+
+    // 参数设置页默认值（可改参数）
+    ui.lineEdit->setText("8");      // 扫描采样点数
+    ui.lineEdit_2->setText("200");  // 电压单边误差值
+    ui.lineEdit_8->setText("500");  // 电压优化初始步长
+    ui.lineEdit_9->setText("1");    // 色散数据初始频率
+    ui.lineEdit_10->setText("0.5"); // 色散数据间隔频率值
+    ui.lineEdit_11->setText("4");   // 扫频点个数
+    setWindowTitle("行波管自动化仿真 · TAUAUTO");
+    setMinimumSize(1120, 760);
+
+    QWidget* cw = ui.centralWidget;
+
+    // =============================================================
+    // 1. 从 Designer 堆栈中拆出页面，重新组织导航结构
+    //    （所有控件对象名保持不变，TAUAUTO 逻辑零改动）
+    // =============================================================
+
+    // --- 欢迎页(page_3)不再使用 ---
+    QWidget* oldWelcome = ui.stackedWidget->widget(0);
+    ui.stackedWidget->removeWidget(oldWelcome);
+    oldWelcome->deleteLater();
+
+    // --- 旧 Designer 数据页(page_5/6/7)整体废弃，改由代码构建 ---
+    // （QStackedWidget 会隐藏非当前页，拆出单独页面会残留隐藏状态导致内容不可见）
+    ui.stackedWidget_2->hide();
+    ui.stackedWidget_2->deleteLater();
+
+    // --- 「主要目标参数」页从参数栈拆出，改放到「仿真概览」页作为必设参数 ---
+    QWidget* mainParamPage = ui.stackedWidget->widget(0);
+    ui.stackedWidget->removeWidget(mainParamPage);
+    // ui.stackedWidget 现为: 0=电压参数, 1=其他参数
+
+    // 参数行构建器：名称 | 数值 | 单位，数值 label 存入 m_val 供刷新
+    // symColor 有效时，把名称里最后一个空格之后的部分（符号）用该颜色显示
+    auto addParamRow = [this](QGridLayout* g, int row, const QString& name,
+                              const QString& key, const QString& unit,
+                              const char* symColor = nullptr) {
+        auto* n = new QLabel;
+        n->setObjectName("paramName");
+        if (symColor && name.contains(QLatin1Char(' '))) {
+            const int sp = name.lastIndexOf(QLatin1Char(' '));
+            n->setTextFormat(Qt::RichText);
+            n->setText(QStringLiteral("%1 <span style=\"color:%2; font-weight:600;\">%3</span>")
+                           .arg(name.left(sp).toHtmlEscaped(),
+                                QString::fromLatin1(symColor),
+                                name.mid(sp + 1).toHtmlEscaped()));
+        } else {
+            n->setText(name);
+        }
+        auto* v = new QLabel("—");
+        v->setObjectName("paramValue");
+        v->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        g->addWidget(n, row, 0);
+        g->addWidget(v, row, 1);
+        if (!unit.isEmpty()) {
+            auto* u = new QLabel(unit);
+            u->setObjectName("paramUnit");
+            g->addWidget(u, row, 2);
+        }
+        m_val.insert(key, v);
+    };
+
+    // =============================================================
+    // 2. 侧边栏
+    // =============================================================
+    auto* sidebar = new QWidget(cw);
+    sidebar->setObjectName("sidebar");
+    sidebar->setFixedWidth(230);
+
+    auto* sv = new QVBoxLayout(sidebar);
+    sv->setContentsMargins(14, 28, 14, 14);
+    sv->setSpacing(6);
+
+    auto* logo = new QLabel("行波管自动化仿真", sidebar);
+    logo->setObjectName("logoTitle");
+    auto* logoSub = new QLabel("TAUAUTO · 设计平台", sidebar);
+    logoSub->setObjectName("logoSub");
+
+    m_navList = new QListWidget(sidebar);
+    m_navList->setObjectName("navList");
+    m_navList->setFrameShape(QFrame::NoFrame);
+    for (const QString& t : { QString::fromUtf8("仿真概览"),
+                              QString::fromUtf8("可选参数"),
+                              QString::fromUtf8("单周期色散结构"),
+                              QString::fromUtf8("实时色散图"),
+                              QString::fromUtf8("管长 · 截断 · 衰减"),
+                              QString::fromUtf8("历史记录") }) {
+        m_navList->addItem(t);
+    }
+    m_navList->setCurrentRow(0);
+
+    auto* version = new QLabel("v1.0 · Qt 6", sidebar);
+    version->setObjectName("versionLabel");
+
+    sv->addWidget(logo);
+    sv->addWidget(logoSub);
+    sv->addSpacing(18);
+    sv->addWidget(m_navList, 1);
+    sv->addWidget(version);
+
+    // =============================================================
+    // 3. 主内容区导航栈
+    // =============================================================
+    m_navStack = new QStackedWidget;
+
+    // ---------- 页 0：仿真概览 ----------
+    auto* overview = new QWidget;
+    auto* ov = new QVBoxLayout(overview);
+    ov->setContentsMargins(0, 0, 0, 0);
+    ov->setSpacing(14);
+
+    auto* ovTitle = new QLabel("仿真概览");
+    ovTitle->setObjectName("pageTitle");
+    auto* ovSub = new QLabel("必设参数为行波管工作条件；电压扫描与其他参数可在左侧「可选参数」中调整。");
+    ovSub->setObjectName("pageSubtitle");
+
+    // ----- 必设参数卡片（原「主要目标参数」页） -----
+    auto* reqCard = new QGroupBox("必设参数");
+    auto* reqLay  = new QVBoxLayout(reqCard);
+    reqLay->setContentsMargins(12, 18, 12, 6);
+
+    ui.label_11->hide();     // 原 20pt 下划线大标题，由卡片标题替代
+
+    // 清空 Designer 的垂直布局（只摘 item、不删控件），改成「名称 + 输入框」双列排布
+    if (QLayout* oldLay = mainParamPage->layout()) {
+        while (QLayoutItem* item = oldLay->takeAt(0))
+            delete item;
+        delete oldLay;
+    }
+    auto* fg = new QGridLayout(mainParamPage);
+    fg->setContentsMargins(0, 0, 0, 0);
+    fg->setHorizontalSpacing(10);
+    fg->setVerticalSpacing(10);
+
+    auto addField = [&](int row, int col, QLabel* lab, QLineEdit* edit,
+                        const QString& text, const QString& ph) {
+        lab->setText(text);
+        lab->setObjectName("fieldLabel");
+        edit->setPlaceholderText(ph);
+        edit->setMinimumHeight(34);
+        fg->addWidget(lab,  row, col * 2);
+        fg->addWidget(edit, row, col * 2 + 1);
+    };
+    // 必设参数默认为空，需用户自行填写（开始计算前会校验）
+    addField(0, 0, ui.label_3, ui.lineEdit_3, QStringLiteral("最小频率 (GHz)"), QString());
+    addField(0, 1, ui.label_4, ui.lineEdit_4, QStringLiteral("最大频率 (GHz)"), QString());
+    addField(1, 0, ui.label_5, ui.lineEdit_5, QStringLiteral("电压 (V)"),       QString());
+    addField(1, 1, ui.label_6, ui.lineEdit_6, QStringLiteral("输出功率 (W)"),   QString());
+    addField(2, 0, ui.label_7, ui.lineEdit_7, QStringLiteral("增益 (dB)"),      QString());
+    fg->setColumnStretch(1, 1);
+    fg->setColumnStretch(3, 1);
+
+    reqLay->addWidget(mainParamPage);
+    mainParamPage->show();   // removeWidget 会残留隐藏状态，必须显式恢复
+
+    ui.pushButton->setParent(overview);
+    ui.pushButton->setObjectName("primaryBtn");
+    ui.pushButton->setMinimumHeight(52);
+    ui.pushButton->setCursor(Qt::PointingHandCursor);
+
+    ui.groupBox->setParent(overview);
+    ui.groupBox->setTitle("计算进程");
+    auto* gl = new QVBoxLayout(ui.groupBox);
+    gl->setContentsMargins(14, 20, 14, 12);
+
+    m_progressLabel = new QLabel;
+    m_progressLabel->setObjectName("progressLabel");
+    m_progressLabel->setFont(QFont("Microsoft YaHei", 11));
+    m_progressLabel->setWordWrap(true);
+    m_progressLabel->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    m_progressLabel->setText("等待仿真开始...");
+    gl->addWidget(m_progressLabel, 1);
+
+    ov->addWidget(ovTitle);
+    ov->addWidget(ovSub);
+    ov->addWidget(reqCard);
+    ov->addWidget(ui.pushButton);
+    ov->addWidget(ui.groupBox, 1);
+
+    m_navStack->insertWidget(0, overview);
+
+    // ---------- 页 1：可选参数（分段切换 + 两个参数页） ----------
+    auto* paramPage = new QWidget;
+    auto* pv = new QVBoxLayout(paramPage);
+    pv->setContentsMargins(0, 0, 0, 0);
+    pv->setSpacing(14);
+
+    auto* pTitle = new QLabel("可选参数");
+    pTitle->setObjectName("pageTitle");
+    auto* pSub = new QLabel("以下为可改参数（可选）：电压扫描范围与性能曲线采样设置，保持默认即可运行。");
+    pSub->setObjectName("pageSubtitle");
+    pv->addWidget(pTitle);
+    pv->addWidget(pSub);
+
+    auto* tabRow = new QHBoxLayout;
+    tabRow->setSpacing(10);
+    auto* tabGroup = new QButtonGroup(this);
+    const QStringList tabs = { "电压参数", "其他参数" };
+    for (int i = 0; i < tabs.size(); ++i) {
+        auto* b = new QPushButton(tabs[i], paramPage);
+        b->setCheckable(true);
+        b->setObjectName("tabBtn");
+        b->setCursor(Qt::PointingHandCursor);
+        b->setMinimumHeight(38);
+        tabGroup->addButton(b, i);
+        tabRow->addWidget(b, 1);
+    }
+    tabGroup->button(0)->setChecked(true);
+    pv->addLayout(tabRow);
+
+    ui.stackedWidget->setParent(paramPage);
+    pv->addWidget(ui.stackedWidget, 1);
+
+    // Designer 子页布局没有底部 stretch，内容区变高后控件会被拉开，补一个
+    for (int i = 0; i < ui.stackedWidget->count(); ++i) {
+        if (auto* box = qobject_cast<QBoxLayout*>(ui.stackedWidget->widget(i)->layout()))
+            box->addStretch(1);
+    }
+
+    m_navStack->insertWidget(1, paramPage);
+
+    connect(tabGroup, &QButtonGroup::idClicked, this, [this](int id) {
+        ui.stackedWidget->setCurrentIndex(id);
+    });
+    connect(ui.stackedWidget, &QStackedWidget::currentChanged, this, [tabGroup](int idx) {
+        if (auto* b = tabGroup->button(idx)) b->setChecked(true);
+    });
+
+    // ---------- 页 2：单周期色散结构（截面视图 + 参数卡片） ----------
+    {
+        auto* w = new QWidget;
+        auto* l = new QVBoxLayout(w);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSpacing(14);
+
+        auto* t = new QLabel("单周期色散结构");
+        t->setObjectName("pageTitle");
+        l->addWidget(t);
+
+        auto* hint = new QLabel("截面与单周期侧视均按真实比例绘制，数值随优化迭代实时更新（单位：mm）");
+        hint->setObjectName("pageSubtitle");
+        l->addWidget(hint);
+
+        auto* row = new QHBoxLayout;
+        row->setSpacing(16);
+
+        auto* leftCol = new QVBoxLayout;
+        leftCol->setSpacing(14);
+        m_sectionView = new CrossSectionView(w);
+        leftCol->addWidget(m_sectionView, 1);
+        m_singleView = new SinglePeriodView(w);
+        leftCol->addWidget(m_singleView, 0);
+        row->addLayout(leftCol, 3);
+
+        auto* card = new QGroupBox("结构参数");
+        card->setMinimumWidth(280);
+        auto* g = new QGridLayout(card);
+        g->setVerticalSpacing(10);
+        g->setHorizontalSpacing(18);
+        addParamRow(g, 0, "螺旋线内半径 Ra", "Ra", "mm", SectionColor::Ra);
+        addParamRow(g, 1, "螺旋线外半径 Rb", "Rb", "mm", SectionColor::Rb);
+        addParamRow(g, 2, "螺旋线线宽 del",  "del", "mm");
+        addParamRow(g, 3, "螺距 L",         "L",  "mm");
+        addParamRow(g, 4, "屏蔽壳内半径 Rc", "Rc", "mm", SectionColor::Rc);
+        addParamRow(g, 5, "翼片内半径 Rg",   "Rg", "mm", SectionColor::Rg);
+        addParamRow(g, 6, "翼片圆心角 fir", "angle", "°");
+        g->setColumnStretch(0, 3);
+        g->setColumnStretch(1, 2);
+        g->setColumnStretch(2, 0);
+        row->addWidget(card, 2);
+
+        l->addLayout(row, 1);
+
+        m_navStack->insertWidget(2, w);
+    }
+
+    // ---------- 页 3：实时色散图（频率-相速 / 频率-阻抗，读 output.txt） ----------
+    {
+        auto* w = new QWidget;
+        auto* l = new QVBoxLayout(w);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSpacing(14);
+
+        auto* t = new QLabel("实时色散图");
+        t->setObjectName("pageTitle");
+        l->addWidget(t);
+
+        auto* hint = new QLabel("数据来自 TAUAUTO 输出的色散数据（output.txt），随优化迭代实时刷新");
+        hint->setObjectName("pageSubtitle");
+        l->addWidget(hint);
+
+        auto* col = new QVBoxLayout;
+        col->setSpacing(14);
+        m_vpChart = new DispersionChartView(QStringLiteral("相速 vp — 频率"),
+                                            QStringLiteral("相速 vp"), QColor(0x00, 0xC8, 0xD7), w);
+        m_kcChart = new DispersionChartView(QStringLiteral("耦合阻抗 kc — 频率"),
+                                            QStringLiteral("阻抗 kc"), QColor(0xFF, 0xC5, 0x3D), w);
+        col->addWidget(m_vpChart, 1);
+        col->addWidget(m_kcChart, 1);
+        l->addLayout(col, 1);
+
+        m_navStack->insertWidget(3, w);
+    }
+
+    // ---------- 页 3：管长 · 截断 · 衰减（侧视图 + 参数卡片） ----------
+    {
+        auto* w = new QWidget;
+        auto* l = new QVBoxLayout(w);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSpacing(14);
+
+        auto* t = new QLabel("管长 · 截断 · 衰减");
+        t->setObjectName("pageTitle");
+        l->addWidget(t);
+
+        auto* hint = new QLabel("侧视图横轴为真实管长比例，纵轴为示意高度；A~D 均为距管口的距离");
+        hint->setObjectName("pageSubtitle");
+        l->addWidget(hint);
+
+        m_sideView = new TubeSideView(w);
+        l->addWidget(m_sideView);
+
+        // 基本信息 / 截断位置 —— 并排
+        auto* row = new QHBoxLayout;
+        row->setSpacing(16);
+
+        auto* card1 = new QGroupBox("基本信息");
+        auto* g1 = new QGridLayout(card1);
+        g1->setVerticalSpacing(10);
+        g1->setHorizontalSpacing(18);
+        addParamRow(g1, 0, "管长",     "tubeLen", "mm");
+        addParamRow(g1, 1, "最佳电压", "bestV",   "V");
+        addParamRow(g1, 2, "管型",     "tubeType", "段");
+        g1->setColumnStretch(0, 3);
+        g1->setColumnStretch(1, 2);
+        g1->setColumnStretch(2, 0);
+        row->addWidget(card1, 1);
+
+        auto* card2 = new QGroupBox("截断位置");
+        auto* g2 = new QGridLayout(card2);
+        g2->setVerticalSpacing(10);
+        g2->setHorizontalSpacing(18);
+        addParamRow(g2, 0, "截断一位置", "cut1", "mm");
+        addParamRow(g2, 1, "截断二位置", "cut2", "mm");
+        g2->setColumnStretch(0, 3);
+        g2->setColumnStretch(1, 2);
+        g2->setColumnStretch(2, 0);
+        row->addWidget(card2, 1);
+
+        l->addLayout(row);
+
+        // 衰减与截断距离参数：A–B / C–D 为衰减段，B–C 为截断区
+        auto* card3 = new QGroupBox("衰减与截断距离（距管口）");
+        auto* g3 = new QGridLayout(card3);
+        g3->setVerticalSpacing(10);
+        g3->setHorizontalSpacing(24);
+        for (int c = 0; c < 4; ++c) {
+            auto* h = new QLabel(QChar('A' + c));
+            h->setObjectName("paramUnit");
+            h->setAlignment(Qt::AlignCenter);
+            g3->addWidget(h, 0, c + 1);
+        }
+        const QStringList attNames = { "截断处一", "截断处二" };
+        for (int r = 0; r < 2; ++r) {
+            auto* n = new QLabel(attNames[r]);
+            n->setObjectName("paramName");
+            g3->addWidget(n, r + 1, 0);
+            for (int c = 0; c < 4; ++c) {
+                auto* v = new QLabel("—");
+                v->setObjectName("paramValue");
+                v->setAlignment(Qt::AlignCenter);
+                g3->addWidget(v, r + 1, c + 1);
+                m_val.insert(QString("%1%2").arg(r == 0 ? "att1" : "att2")
+                                           .arg(QChar('A' + c)), v);
+            }
+        }
+        auto* caption = new QLabel("A–B 第一段衰减（截断前）　｜　B–C 截断区　｜　C–D 第二段衰减（截断后）");
+        caption->setObjectName("paramUnit");
+        g3->addWidget(caption, 3, 0, 1, 5);
+        g3->setColumnStretch(0, 2);
+        for (int c = 1; c <= 4; ++c) g3->setColumnStretch(c, 1);
+        l->addWidget(card3);
+
+        l->addStretch(1);
+
+        m_navStack->insertWidget(4, w);
+    }
+
+    // ---------- 页 5：历史记录（SQLite 结果库） ----------
+    {
+        m_db = new SimDatabase;
+        QString dbErr;
+        const QString dbPath = QCoreApplication::applicationDirPath()
+                             + QStringLiteral("/guagua.db");
+        if (!m_db->open(dbPath, &dbErr)) {
+            qWarning() << "[db] 打开失败:" << dbErr;
+        }
+        else if (const int n = m_db->repairTruncationFromSnapshots(); n > 0) {
+            // 旧解析器把「截断」写成了 0，这里用快照原文补回来
+            qInfo() << "[db] 已用快照补全" << n << "条记录的截断区间";
+        }
+
+        m_history = new HistoryPage(m_db);
+        m_navStack->insertWidget(5, m_history);
+    }
+
+    // =============================================================
+    // 4. 主布局：侧边栏 + 内容区
+    // =============================================================
+    auto* content = new QWidget(cw);
+    auto* cl = new QVBoxLayout(content);
+    cl->setContentsMargins(26, 22, 26, 14);
+    cl->addWidget(m_navStack);
+
+    auto* root = new QHBoxLayout(cw);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+    root->addWidget(sidebar);
+    root->addWidget(content, 1);
+
+    // =============================================================
+    // 5. 导航联动（侧边栏 <-> 内容区）
+    // =============================================================
+    connect(m_navList, &QListWidget::currentRowChanged,
+            m_navStack, &QStackedWidget::setCurrentIndex);
+
+    // 顶部菜单动作 → 跳转到对应导航页（保留菜单可用性）
+    // 主要目标参数已移到「仿真概览」页的必设参数卡片里
+    connect(ui.action1, &QAction::triggered, this, [this]() {
+        m_navList->setCurrentRow(0);
+    });
+    connect(ui.action2, &QAction::triggered, this, [this]() {
+        m_navList->setCurrentRow(1);
+        ui.stackedWidget->setCurrentIndex(0);   // 电压参数
+    });
+    connect(ui.action, &QAction::triggered, this, [this]() {
+        m_navList->setCurrentRow(1);
+        ui.stackedWidget->setCurrentIndex(1);   // 其他参数
+    });
+    connect(ui.action12, &QAction::triggered, this, [this]() {
+        m_navList->setCurrentRow(2);
+    });
+    connect(ui.action11, &QAction::triggered, this, [this]() {
+        m_navList->setCurrentRow(4);
+    });
+
+    // 启动时若 output.txt 已有历史数据，先加载一次色散曲线
+    if (m_vpChart && m_kcChart) {
+        // 必设参数里的最小/最大频率 → 图上工作频带高亮（编辑即时生效）
+        auto syncBand = [this]() {
+            const double fmin = ui.lineEdit_3->text().toDouble();
+            const double fmax = ui.lineEdit_4->text().toDouble();
+            m_vpChart->setFreqRange(fmin, fmax);
+            m_kcChart->setFreqRange(fmin, fmax);
+        };
+        syncBand();
+        connect(ui.lineEdit_3, &QLineEdit::textChanged, this, [syncBand](const QString&) { syncBand(); });
+        connect(ui.lineEdit_4, &QLineEdit::textChanged, this, [syncBand](const QString&) { syncBand(); });
+
+        QFileInfo fi(outputTxtPath());
+        if (fi.exists()) {
+            m_outTxtStamp = fi.lastModified();
+            QVector<QPointF> vpPts, kcPts;
+            loadDispersion(vpPts, kcPts);
+            if (!vpPts.isEmpty()) {
+                m_vpChart->setData(vpPts);
+                m_kcChart->setData(kcPts);
+            }
+        }
+    }
+
+    // Start button
+    connect(ui.pushButton, &QPushButton::clicked, this, &guagua::onStartClicked);
+
+    // Poll timer: read simProgress every 200ms and refresh labels
+    m_pollTimer = new QTimer(this);
+    connect(m_pollTimer, &QTimer::timeout, this, &guagua::pollProgress);
+
+    // 结果库：1s 轮询 gain_data.txt，一有更新就快照 + 入库
+    m_dbTimer = new QTimer(this);
+    m_dbTimer->setInterval(1000);
+    connect(m_dbTimer, &QTimer::timeout, this, &guagua::checkGainData);
+    m_dbTimer->start();
+    checkGainData();      // 启动先收一次（sha 去重，重复启动不会重复入库）
+}
+
+guagua::~guagua()
+{}
+
+void guagua::onStartClicked()
+{
+    if (m_worker && m_worker->isRunning()) {
+        QMessageBox::information(this, "提示", "仿真已在运行中");
+        return;
+    }
+
+    // ---- 必设参数校验（主要目标参数已提到概览页，未填不允许启动） ----
+    QLineEdit* reqEdits[]  = { ui.lineEdit_3, ui.lineEdit_4, ui.lineEdit_5, ui.lineEdit_6, ui.lineEdit_7 };
+    const char* reqNames[] = { "最小频率", "最大频率", "电压", "输出功率", "增益" };
+    QStringList missing;
+    for (int i = 0; i < 5; ++i) {
+        if (reqEdits[i]->text().trimmed().isEmpty())
+            missing << QString::fromUtf8(reqNames[i]);
+    }
+    if (!missing.isEmpty()) {
+        m_navList->setCurrentRow(0);
+        QMessageBox::warning(this, QStringLiteral("必设参数未填写"),
+            QStringLiteral("请先在「仿真概览 → 必设参数」中填写：\n\n%1")
+                .arg(missing.join(QStringLiteral("、"))));
+        return;
+    }
+
+    // ---- Read params from UI into struct ----
+    SimulationParams p;
+
+    // Tube working params — 必设参数（现位于仿真概览页）
+    p.minfre = ui.lineEdit_3->text().toDouble();
+    p.maxfre = ui.lineEdit_4->text().toDouble();
+    p.V      = ui.lineEdit_5->text().toDouble();
+    p.Pout   = ui.lineEdit_6->text().toDouble();
+    p.Gain   = ui.lineEdit_7->text().toDouble();
+
+    // Best voltage sweep params (page index 2)
+    p.Vjiange     = ui.lineEdit->text().toDouble();
+    p.Vcha        = ui.lineEdit_2->text().toDouble();
+    p.V_change    = ui.lineEdit_8->text().toDouble();
+
+    // Other settings (page index 3)
+    p.com_fmin    = ui.lineEdit_9->text().toDouble();
+    p.hf          = ui.lineEdit_10->text().toDouble();
+    p.sweep_point = ui.lineEdit_11->text().toDouble();
+
+    // ---- Disable button, show progress ----
+    ui.pushButton->setEnabled(false);
+    ui.pushButton->setText("计算中...");
+
+    // ---- Start polling timer ----
+    m_pollTimer->start(200);
+
+    // ---- Start background simulation thread ----
+    m_worker = new SimulationThread(this);
+    m_worker->setParams(p);
+    connect(m_worker, &SimulationThread::finished, this, &guagua::onSimulationFinished);
+    m_worker->start();
+}
+
+void guagua::onSimulationFinished(int result)
+{
+    m_pollTimer->stop();
+
+    // Final poll to catch last values
+    pollProgress();
+
+    // 交付文件刚写完，立刻收一次（等定时器最多要 1s）
+    checkGainData();
+
+    ui.pushButton->setEnabled(true);
+    ui.pushButton->setText("开始计算");
+
+    if (result == 0) {
+        QMessageBox::information(this, "完成", "仿真计算完成！\n结果文件已保存至 output 目录。");
+    } else {
+        QMessageBox::warning(this, "错误",
+            QString("仿真异常退出 (返回值: %1)\n请检查日志。").arg(result));
+    }
+}
+
+// ====================== 结果入库（gain_data.txt → SQLite） ======================
+void guagua::checkGainData()
+{
+    if (!m_db || !m_db->isOpen()) return;
+
+    const QString path = resolveGainDataPath();
+    if (path.isEmpty()) return;
+
+    QFileInfo fi(path);
+    if (!fi.exists()) return;
+
+    // 修改时间与大小都没动，说明内容没变，不必重复解析
+    if (fi.lastModified() == m_gainStamp && fi.size() == m_gainSize) return;
+    m_gainStamp = fi.lastModified();
+    m_gainSize  = fi.size();
+
+    const QString sha = fileSha256(path);
+    if (sha.isEmpty()) return;
+    if (m_db->hasSha(sha)) return;              // 同一份内容只入库一次
+
+    const GainParseResult pr = readGainData(path);
+    if (!pr.ok || !pr.record.valid()) {
+        qWarning() << "[db] gain_data.txt 未就绪:"
+                   << (pr.ok ? QStringLiteral("字段不全") : pr.error);
+        return;
+    }
+
+    // 先快照再入库：文件是固定名，下一次计算会直接覆盖
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
+    const QString snap  = QStringLiteral("%1/%2_%3.txt")
+                              .arg(m_db->snapshotDir(), stamp, sha.left(8));
+    const bool snapOk = QFile::copy(path, snap);
+
+    bool existed = false;
+    QString err;
+    const int id = m_db->insertRun(pr.record, sha, snapOk ? snap : QString(), &existed, &err);
+    if (id < 0) {
+        qWarning() << "[db] 入库失败:" << err;
+        if (snapOk) QFile::remove(snap);
+        return;
+    }
+    if (existed) return;
+
+    qInfo() << "[db] 已记录 run" << id << path;
+    if (m_history) m_history->refresh();
+}
+
+// ====================== Real-time label updates ======================
+void guagua::setVal(const QString& key, double v, int prec)
+{
+    if (!m_val.contains(key)) return;
+    m_val[key]->setText(v > 0 ? QString::number(v, 'f', prec)
+                              : QStringLiteral("—"));
+}
+
+void guagua::pollProgress()
+{
+    const SimProgress& p = simProgress;
+    updateProgressDisplay(p);
+    updateStructureLabels(p);
+    updateCutoffLabels(p);
+
+    // 色散曲线：output.txt 有更新（修改时间变化）才重读
+    if (m_vpChart && m_kcChart) {
+        QFileInfo fi(outputTxtPath());
+        if (fi.exists() && fi.lastModified() != m_outTxtStamp) {
+            m_outTxtStamp = fi.lastModified();
+            QVector<QPointF> vpPts, kcPts;
+            loadDispersion(vpPts, kcPts);
+            if (!vpPts.isEmpty()) {
+                m_vpChart->setData(vpPts);
+                m_kcChart->setData(kcPts);
+            }
+        }
+    }
+
+    // 数值有变化才重绘两个视图
+    if (sameProgress(p, m_lastProgress)) return;
+    m_lastProgress = p;
+
+    if (m_sectionView)
+        m_sectionView->setData(p.Ra, p.Rb, p.width, p.Rc, p.Rg, p.angle);
+
+    if (m_singleView)
+        m_singleView->setData(p.L, p.width, p.Ra, p.Rb, p.Rc);
+
+    if (m_sideView) {
+        TubeSideData td;
+        td.tubeLength = p.tubeLength;
+        td.a1 = p.att1_A; td.b1 = p.att1_B; td.c1 = p.att1_C; td.d1 = p.att1_D;
+        td.a2 = p.att2_A; td.b2 = p.att2_B; td.c2 = p.att2_C; td.d2 = p.att2_D;
+        td.tubeType = (td.b2 > td.b1 && td.c2 > td.b2) ? 3 : 2;
+        m_sideView->setData(td);
+    }
+}
+
+void guagua::updateProgressDisplay(const SimProgress& p)
+{
+    QStringList lines;
+    lines << QString("[Stage %1]").arg(p.stage);
+
+    switch (p.stage) {
+    case 0:
+        lines << "等待仿真开始...";
+        break;
+    case 1:
+        lines << QString("参数初始化完成，管型: %1 段管子").arg((int)p.tubeType);
+        break;
+    case 2:
+        lines << QString("单周期色散结构已更新");
+        break;
+    case 3:
+        lines << QString("单周期色散结构已更新");
+        lines << QString("初次电压优化完成");
+        lines << QString("  当前 L: %1 mm").arg(p.L, 0, 'f', 3);
+        break;
+    case 4:
+        lines << QString("单周期色散结构已更新");
+        lines << QString("精确电压优化完成");
+        lines << QString("  最佳电压: %1 V").arg(p.bestV, 0, 'f', 1);
+        break;
+    case 5:
+        lines << QString("单周期色散结构已更新");
+        lines << QString("管长已更新: %1 mm").arg(p.tubeLength, 0, 'f', 1);
+        if (p.L_cut1 > 0) {
+            lines << QString("截断与衰减已更新");
+            lines << QString("  截断一: %1 mm").arg(p.L_cut1, 0, 'f', 1);
+        }
+        if (p.L_cut2 > 0) {
+            lines << QString("  截断二: %1 mm").arg(p.L_cut2, 0, 'f', 1);
+        }
+        break;
+    default:
+        lines << QString("单周期色散结构已完成");
+        lines << QString("管长: %1 mm  最佳电压: %2 V").arg(p.tubeLength, 0, 'f', 1).arg(p.bestV, 0, 'f', 1);
+        if (p.L_cut1 > 0) lines << QString("截断与衰减已完成");
+        break;
+    }
+
+    if (p.stage >= 2) lines << "";
+    if (p.bestV > 0 && p.stage < 4) lines << QString("最佳电压: %1 V").arg(p.bestV, 0, 'f', 1);
+    if (p.tubeLength > 0 && p.stage < 5) lines << QString("管长: %1 mm").arg(p.tubeLength, 0, 'f', 1);
+
+    m_progressLabel->setText(lines.join("\n"));
+}
+
+void guagua::updateStructureLabels(const SimProgress& p)
+{
+    // 单周期色散结构页 —— 结构参数
+    setVal("Ra",   p.Ra);       // 螺旋线内半径
+    setVal("Rb",   p.Rb);       // 螺旋线外半径
+    setVal("del",  p.width);    // 螺旋线线宽
+    setVal("L",    p.L);        // 螺距
+    setVal("Rc",   p.Rc);       // 屏蔽壳（管壳 c）内半径
+    setVal("Rg",   p.Rg);       // 翼片内半径（g）
+    setVal("angle", p.angle);   // 翼片圆心角
+
+    // 管长·截断·衰减页 —— 基本信息
+    setVal("tubeLen", p.tubeLength, 1);
+    setVal("bestV",   p.bestV, 1);
+    if (m_val.contains("tubeType")) {
+        m_val["tubeType"]->setText(p.tubeType > 0
+            ? QString::number((int)p.tubeType) : QStringLiteral("—"));
+    }
+
+    // 状态栏
+    statusBar()->showMessage(QString("Stage: %1  |  最佳电压: %2 V  |  管型: %3  |  管长: %4 mm")
+        .arg(p.stage).arg(p.bestV, 0, 'f', 1).arg((int)p.tubeType).arg(p.tubeLength, 0, 'f', 1));
+}
+
+void guagua::updateCutoffLabels(const SimProgress& p)
+{
+    // 截断位置
+    setVal("cut1", p.L_cut1, 1);
+    setVal("cut2", p.L_cut2, 1);
+
+    // 衰减一 A~D
+    setVal("att1A", p.att1_A, 1);
+    setVal("att1B", p.att1_B, 1);
+    setVal("att1C", p.att1_C, 1);
+    setVal("att1D", p.att1_D, 1);
+
+    // 衰减二 A~D（两段管时无此数据，显示 —）
+    setVal("att2A", p.att2_A, 1);
+    setVal("att2B", p.att2_B, 1);
+    setVal("att2C", p.att2_C, 1);
+    setVal("att2D", p.att2_D, 1);
+}

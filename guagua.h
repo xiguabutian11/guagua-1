@@ -1,0 +1,97 @@
+#pragma once
+
+#include <QtWidgets/QMainWindow>
+#include "ui_guagua.h"
+#include <QThread>
+#include <QTimer>
+#include <QLabel>
+#include <QListWidget>
+#include <QStackedWidget>
+#include <QHash>
+#include "CrossSectionView.h"
+#include "SinglePeriodView.h"
+#include "TubeSideView.h"
+#include "DispersionChartView.h"
+#include "SimDatabase.h"
+#include <QDateTime>
+#include <string>
+
+class HistoryPage;
+
+// ===== Structs mirrored from TAUAUTO (defined here so MOC stays happy) =====
+struct SimulationParams {
+    double minfre = 8, maxfre = 10, V = 10000, Pout = 500, Gain = 30;
+    double sweep_point = 10, Vcha = 200, V_change = 1000, Vjiange = 5;
+    double com_fmin = 1, hf = 0.5;
+    // 留空 = 由 TAUAUTO 的 detectProjectRoot() 在运行时定位（两端结构体布局必须一致）
+    std::string TAUAUTO_PATH;
+    std::string Projectpath;
+};
+
+struct SimProgress {
+    double Ra = 0, Rb = 0, L = 0, Rc = 0, Rg = 0;
+    double width = 0, angle = 0;
+    double bestV = 0, tubeLength = 0, tubeType = 1;
+    double L_cut1 = 0, L_cut2 = 0;
+    double att1_A = 0, att1_B = 0, att1_C = 0, att1_D = 0;
+    double att2_A = 0, att2_B = 0, att2_C = 0, att2_D = 0;
+    int    stage = 0;
+    bool   running = false;
+};
+
+// Simulation worker thread
+class SimulationThread : public QThread {
+    Q_OBJECT
+public:
+    explicit SimulationThread(QObject* parent = nullptr) : QThread(parent) {}
+    void setParams(const SimulationParams& p) { m_params = p; }
+protected:
+    void run() override;
+signals:
+    void finished(int result);
+private:
+    SimulationParams m_params;
+};
+
+class guagua : public QMainWindow
+{
+    Q_OBJECT
+
+public:
+    guagua(QWidget *parent = nullptr);
+    ~guagua();
+
+private slots:
+    void onStartClicked();
+    void onSimulationFinished(int result);
+    void pollProgress();
+    void checkGainData();       // 轮询 gain_data.txt，有更新则快照并入库
+
+private:
+    void updateProgressDisplay(const SimProgress& p);
+    void updateStructureLabels(const SimProgress& p);
+    void updateCutoffLabels(const SimProgress& p);
+    void setVal(const QString& key, double v, int prec = 3);
+
+    Ui::guaguaClass ui;
+    SimulationThread* m_worker = nullptr;
+    QTimer* m_pollTimer = nullptr;
+    QLabel* m_progressLabel = nullptr;
+    QListWidget* m_navList = nullptr;       // 左侧导航
+    QStackedWidget* m_navStack = nullptr;   // 主内容区页面栈
+    QHash<QString, QLabel*> m_val;          // 数据页数值标签（key -> label）
+    CrossSectionView* m_sectionView = nullptr;  // 截面视图
+    SinglePeriodView* m_singleView = nullptr;   // 单周期侧视图（螺距/线宽）
+    TubeSideView* m_sideView = nullptr;         // 侧视图
+    DispersionChartView* m_vpChart = nullptr;   // 频率-相速曲线
+    DispersionChartView* m_kcChart = nullptr;   // 频率-阻抗曲线
+    QDateTime m_outTxtStamp;                    // output.txt 上次加载时的修改时间
+    SimProgress m_lastProgress;                 // 上一次刷新时的进度快照（变化才重绘）
+
+    // ---- 结果库（SQLite） ----
+    SimDatabase* m_db = nullptr;                // 库句柄（程序目录 guagua.db）
+    HistoryPage* m_history = nullptr;           // 历史记录页
+    QTimer*      m_dbTimer = nullptr;           // gain_data.txt 轮询
+    QDateTime    m_gainStamp;                   // 上次入库时的修改时间
+    qint64       m_gainSize = -1;               // 上次入库时的文件大小
+};
