@@ -84,7 +84,7 @@ private:
     void updateProgressDisplay(const SimProgress& p);
     void updateStructureLabels(const SimProgress& p);
     void updateCutoffLabels(const SimProgress& p);
-    void refreshSweepCharts();                  // 读 sweep_data_0/1.txt 刷新扫频曲线
+    void refreshSweepCharts();                  // 读 sweep_data_0 与所选跳变序列刷新扫频曲线
     // 读单个 sweep_data 文件；成功返回频点数，失败返回 -1（不改动视图）
     // fLo/fHi 回传该文件覆盖的频率范围（GHz），用于多图共用横轴
     int  loadSweepFile(const QString& path, DispersionChartView* gainChart,
@@ -123,11 +123,16 @@ private:
     DispersionChartView* m_powerChart1 = nullptr;// 扫频-输出功率曲线（单跳变）
     QLabel* m_sweepHint = nullptr;               // 扫频数据状态（点数 / 更新时间）
     QDateTime m_sweepStamp;                      // sweep_data_0.txt 上次读入时间
-    QDateTime m_sweepStamp1;                     // sweep_data_1.txt 上次读入时间
+    QDateTime m_sweepStamp1;                     // 当前所选跳变序列文件的上次读入时间
     int m_sweepN0 = 0;                           // sweep_data_0 频点数（0 = 无数据）
-    int m_sweepN1 = 0;                           // sweep_data_1 频点数（0 = 无数据）
+    int m_sweepN1 = 0;                           // 当前所选跳变序列频点数（0 = 无数据）
     double m_f0Min = 0.0, m_f0Max = 0.0;         // 均匀管频率范围（0 = 未知）
-    double m_f1Min = 0.0, m_f1Max = 0.0;         // 单跳变频率范围（0 = 未知）
+    double m_f1Min = 0.0, m_f1Max = 0.0;         // 当前所选跳变序列频率范围（0 = 未知）
+    QComboBox* m_sweepCombo = nullptr;           // 扫频页：跳变序列选择框（对应跳变方案）
+    QLabel*    m_sweepJumpCap = nullptr;         // 扫频页：跳变行标题（随所选序列更新）
+    QLabel*    m_sweepBestLabel = nullptr;       // 扫频页：选择框下方「最优方案：方案 N」
+    int        m_sweepSel = 0;                   // 当前所选跳变序列号（0 = 无跳变数据）
+    QString    m_sweepComboSig;                  // 选择框选项签名（变化才重建）
     QDateTime m_outTxtStamp;                    // output.txt 上次加载时的修改时间
     SimProgress m_lastProgress;                 // 上一次刷新时的进度快照（变化才重绘）
     QList<JumpSchemeRow> m_jumpRows;            // 跳变设置页的方案行

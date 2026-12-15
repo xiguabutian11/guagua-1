@@ -1,5 +1,6 @@
 ﻿#include"NEW/TIAOBIAN_youhua.h"
 #include <filesystem>
+#include <fstream>
 namespace fs = std::filesystem;
 
 void clearTempFolder() {
@@ -264,23 +265,47 @@ int runSimulation(const SimulationParams& params){
 			{{2,4,8,11,15,17,19}, 3}
 		};
 	}
+
+	// 方案映射输出：tiaobian_try/jump_schemes.txt，供界面「输出功率扫频」页把
+	// sweep_data_N 对应到跳变方案。每行：序列号|best 或 scheme|跳变点（逗号分隔）
+	auto writeSchemeMap = [&](int bestSeq) {
+		std::ofstream mf("tiaobian_try/jump_schemes.txt", std::ios::trunc);
+		if (!mf) return;
+		for (size_t i = 0; i < task_list.size(); ++i) {
+			const int seq = int(i + 1);
+			const vector<int>& pts = task_list[i].first;
+			mf << seq << "|" << (seq == bestSeq ? "best" : "scheme") << "|";
+			for (size_t k = 0; k < pts.size(); ++k) {
+				if (k) mf << ",";
+				mf << pts[k];
+			}
+			mf << "\n";
+		}
+	};
+	writeSchemeMap(0);
 	vector<SweepData> tiaobian_1;
+	vector<SweepData> best_data;   // 最高分方案的曲线数据（循环中留存，不再重算/重画）
+	int bestSeq = 0;
+	double bestScore = 0;
 	for (auto& task : task_list) {
 		tiaobian_1 = N_tiaobian(jiegou, cut_percent, guanzi_speed, LL, task.first, 20, 0, task.second);
 		double score = tiaobian_score(junyun_data, tiaobian_1);
 		score_array.push_back(score);
+		if (bestSeq == 0 || score > bestScore) {
+			bestScore = score;
+			bestSeq = int(task.second);
+			best_data = tiaobian_1;
+		}
 	}
 
-	// ---- 单跳变：选取得分最高的方案，生成最终结果并落盘 ----
-	if (!score_array.empty())
+	// ---- 单跳变：选取得分最高的方案，落盘最终结果（不重新生成图）----
+	// 各方案的 sweep_data_N / sweep_plot_N 已在上面循环生成；不再调用 N_tiaobian 重算覆盖
+	if (bestSeq > 0)
 	{
-		int max_seq = int(max_element(score_array.begin(), score_array.end()) - score_array.begin()) + 1;
-		std::cout << "最高得分序列号：" << max_seq << std::endl;
+		std::cout << "最高得分序列号：" << bestSeq << std::endl;
 		vector<SpeedPoint> need_speed_1 = Speed_need(guanzi_speed, cut_percent, 20);
-		vector<SweepData> tiaobian_2 = N_tiaobian(jiegou, cut_percent, guanzi_speed, LL,
-			task_list[(size_t)(max_seq - 1)].first, 20, 0, 1);
 		saveJumpPointsToTxt(
-			task_list[(size_t)(max_seq - 1)].first,
+			task_list[(size_t)(bestSeq - 1)].first,
 			need_speed_1,
 			speed_point,
 			LL.tubeLength,
@@ -288,7 +313,8 @@ int runSimulation(const SimulationParams& params){
 			"jump_point.txt"
 		);
 		std::cout << "计算结束,结果已经保留到 gain_data.txt" << std::endl;
-		writeDataToFile("gain_data.txt", jiegou, LL.tubeLength, L_L, L_L_2, tiaobian_2);
+		writeDataToFile("gain_data.txt", jiegou, LL.tubeLength, L_L, L_L_2, best_data);
+		writeSchemeMap(bestSeq);   // 标注最优方案，供界面选择框下方显示
 	}
 	// 多跳变流程尚未启用
 	return 0;

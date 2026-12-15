@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QComboBox>
 #include <QListWidget>
 #include <QLineEdit>
 #include <QPushButton>
@@ -20,7 +21,8 @@ int main(int argc, char** argv)
     const int page = (argc > 2) ? atoi(argv[2]) : 5;
     const int ww = (argc > 3) ? atoi(argv[3]) : 1280;
     const int hh = (argc > 4) ? atoi(argv[4]) : 860;
-    const bool demo = (argc > 5) && QByteArray(argv[5]) == "demo";
+    const QString mode = (argc > 5) ? QString::fromLocal8Bit(argv[5]) : QString();
+    const bool demo = (mode == QStringLiteral("demo"));
 
     guagua w;
     w.resize(ww, hh);
@@ -43,6 +45,15 @@ int main(int argc, char** argv)
                 if (e->placeholderText().contains(QStringLiteral("2,8,15,19"))
                     && k < preset.size())
                     e->setText(preset[k++]);
+        });
+    }
+
+    // combo=N：切换「输出功率扫频」页的跳变序列选择框（N 为下拉项下标，仅验证用）
+    if (mode.startsWith(QStringLiteral("combo="))) {
+        const int idx = mode.mid(6).toInt();
+        QTimer::singleShot(400, [&]() {
+            if (auto* cb = w.findChild<QComboBox*>(QStringLiteral("sweepCombo")))
+                cb->setCurrentIndex(idx);
         });
     }
 

@@ -9,6 +9,7 @@
 #include <QGridLayout>
 #include <QScrollArea>
 #include <QFile>
+#include <QSignalBlocker>
 #include <QFileInfo>
 #include <QDir>
 #include <QCoreApplication>
@@ -658,8 +659,8 @@ guagua::guagua(QWidget* parent)
         l->addWidget(t);
 
         auto* hint = new QLabel(
-            "两组结果上下对照：上方为均匀管（无跳变，sweep_data_0.txt），"
-            "下方为单跳变优化（sweep_data_1.txt）；更多跳变算例的曲线与图按序号存放在同一文件夹");
+            "上排为均匀管（无跳变，sweep_data_0）；下排通过右侧选择框切换各条跳变结果"
+            "（sweep_data_N），选项标注其对应的跳变方案");
         hint->setObjectName("pageSubtitle");
         hint->setWordWrap(true);
         l->addWidget(hint);
@@ -670,7 +671,9 @@ guagua::guagua(QWidget* parent)
                                 const QColor& gainColor, const QColor& powerColor,
                                 const QString& emptyText,
                                 DispersionChartView** gainOut,
-                                DispersionChartView** powerOut) -> QWidget*
+                                DispersionChartView** powerOut,
+                                QLabel** captionOut = nullptr,
+                                QWidget* headerExtra = nullptr) -> QWidget*
         {
             auto* box = new QWidget;
             auto* v = new QVBoxLayout(box);
@@ -687,6 +690,8 @@ guagua::guagua(QWidget* parent)
             head->addWidget(dot);
             head->addWidget(cap);
             head->addStretch(1);
+            if (headerExtra) head->addWidget(headerExtra);
+            if (captionOut) *captionOut = cap;
             v->addLayout(head);
 
             auto* charts = new QHBoxLayout;
@@ -706,6 +711,37 @@ guagua::guagua(QWidget* parent)
             return box;
         };
 
+        // 跳变序列选择框：列出 tiaobian_try 下所有 sweep_data_N，选项标注对应跳变方案
+        m_sweepCombo = new QComboBox;
+        m_sweepCombo->setObjectName("sweepCombo");
+        m_sweepCombo->setMinimumHeight(32);
+        m_sweepCombo->setMinimumWidth(320);
+        m_sweepCombo->setMaximumWidth(560);
+        m_sweepCombo->addItem(QStringLiteral("尚无跳变数据"), 0);
+        m_sweepCombo->setEnabled(false);
+        m_sweepCombo->setToolTip(QStringLiteral("选择要查看的跳变结果序列（对应「跳变设置」页的方案）"));
+        connect(m_sweepCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                this, [this](int) {
+            const int sel = m_sweepCombo ? m_sweepCombo->currentData().toInt() : 0;
+            if (sel == m_sweepSel) return;
+            m_sweepSel = sel;
+            m_sweepStamp1 = QDateTime();   // 切换序列：强制重读文件
+            refreshSweepCharts();
+        });
+
+        // 选择框下方：显示评分得到的最优方案编号
+        m_sweepBestLabel = new QLabel(QStringLiteral("最优方案：—"));
+        m_sweepBestLabel->setObjectName("sweepBestLabel");
+        m_sweepBestLabel->setStyleSheet("color:#FFC53D;font-size:10pt;font-weight:600;");
+        m_sweepBestLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+        auto* jumpHeadRight = new QWidget;
+        auto* jhr = new QVBoxLayout(jumpHeadRight);
+        jhr->setContentsMargins(0, 0, 0, 0);
+        jhr->setSpacing(4);
+        jhr->addWidget(m_sweepCombo);
+        jhr->addWidget(m_sweepBestLabel);
+
         // 上：均匀管（无跳变）
         l->addWidget(makeSweepRow(
             QStringLiteral("均匀管（无跳变） · sweep_data_0.txt"),
@@ -713,12 +749,12 @@ guagua::guagua(QWidget* parent)
             QStringLiteral("暂无数据\n运行仿真后自动加载"),
             &m_gainChart, &m_powerChart), 1);
 
-        // 下：单跳变优化
+        // 下：跳变结果（由选择框切换具体序列）
         l->addWidget(makeSweepRow(
-            QStringLiteral("单跳变优化 · sweep_data_1.txt"),
+            QStringLiteral("跳变结果（未生成）"),
             QColor(0xA7, 0x8B, 0xFA), QColor(0xA7, 0x8B, 0xFA), QColor(0x3D, 0xD6, 0x8C),
-            QStringLiteral("尚未生成跳变数据\n选「单跳变优化」并运行后自动加载"),
-            &m_gainChart1, &m_powerChart1), 1);
+            QStringLiteral("尚未生成跳变数据\n在「跳变设置」页配置方案并运行后自动加载"),
+            &m_gainChart1, &m_powerChart1, &m_sweepJumpCap, jumpHeadRight), 1);
 
         // 底部：打开跳变数据文件夹 + 数据状态
         auto* bar = new QHBoxLayout;
@@ -1137,8 +1173,8 @@ int guagua::loadSweepFile(const QString& path, DispersionChartView* gainChart,
     return gains.size();
 }
 
-// 轮询 tiaobian_try/sweep_data_0.txt（均匀管）与 sweep_data_1.txt（单跳变）
-// 按修改时间判断是否需要重读，仿真跑动时曲线会跟着刷新
+// 轮询 tiaobian_try/sweep_data_N：上排固定均匀管（0），下排按选择框显示所选跳变序列
+// 目录里所有 sweep_data_N（N>=1）都会列进选择框；对应方案取自 jump_schemes.txt
 void guagua::refreshSweepCharts()
 {
     if (!m_gainChart || !m_powerChart) return;
@@ -1147,22 +1183,155 @@ void guagua::refreshSweepCharts()
         + QStringLiteral("/TAUAUTO/SESAN1/SESAN/tiaobian_try");
     bool changed = false;
 
-    auto tryLoad = [&](const QString& name, DispersionChartView* g, DispersionChartView* pw,
-                       QDateTime& stamp, int& count, double& lo, double& hi) {
-        const QFileInfo fi(dir + QLatin1Char('/') + name);
-        if (!fi.exists()) return;                     // 还没生成，保持占位
-        if (fi.lastModified() == stamp) return;       // 没有更新
-        stamp = fi.lastModified();
-        const int n = loadSweepFile(fi.filePath(), g, pw, &lo, &hi);
-        if (n > 0) { count = n; changed = true; }
+    // ---- 1) 均匀管 sweep_data_0（固定上排）----
+    {
+        const QFileInfo fi(dir + QStringLiteral("/sweep_data_0.txt"));
+        if (fi.exists() && fi.lastModified() != m_sweepStamp) {
+            m_sweepStamp = fi.lastModified();
+            const int n = loadSweepFile(fi.filePath(), m_gainChart, m_powerChart,
+                                        &m_f0Min, &m_f0Max);
+            if (n > 0) { m_sweepN0 = n; changed = true; }
+        }
+    }
+
+    // ---- 2) 扫描目录中所有跳变序列 sweep_data_N（N >= 1）----
+    QList<int> seqs;
+    {
+        static const QRegularExpression re(QStringLiteral("^sweep_data_(\\d+)\\.txt$"));
+        const QStringList files = QDir(dir).entryList(
+            QStringList() << QStringLiteral("sweep_data_*.txt"), QDir::Files);
+        for (const QString& name : files) {
+            const auto m = re.match(name);
+            if (!m.hasMatch()) continue;
+            const int n = m.captured(1).toInt();
+            if (n >= 1 && !seqs.contains(n)) seqs.append(n);
+        }
+        std::sort(seqs.begin(), seqs.end());
+    }
+
+    // ---- 3) 读取方案对应关系（TAUAUTO 写出的 jump_schemes.txt）----
+    //          每行：序列号|best 或 scheme|跳变点（逗号分隔）
+    //          序列 N 始终对应第 N 个方案；best 仅标记哪一行是最优方案
+    QHash<int, QString> schemePts;
+    int bestSeq = 0;
+    {
+        QFile mf(dir + QStringLiteral("/jump_schemes.txt"));
+        if (mf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            QTextStream in(&mf);
+            while (!in.atEnd()) {
+                const QStringList tok = in.readLine().trimmed().split(
+                    QLatin1Char('|'), Qt::KeepEmptyParts);
+                if (tok.size() < 3) continue;
+                bool ok = false;
+                const int n = tok[0].toInt(&ok);
+                if (!ok || n < 1) continue;
+                if (tok[1].trimmed() == QLatin1String("best")) bestSeq = n;
+                schemePts.insert(n, tok[2].trimmed());
+            }
+        }
+    }
+    // 映射文件缺失时回退到界面上「跳变设置」页当前填的方案（仅本次会话有效）
+    auto schemePtsFor = [&](int n) -> QString {
+        if (schemePts.contains(n) && !schemePts.value(n).trimmed().isEmpty())
+            return schemePts.value(n).trimmed();
+        if (n >= 1 && n <= int(m_jumpRows.size()) && m_jumpRows[n - 1].edit)
+            return m_jumpRows[n - 1].edit->text().trimmed();
+        return QString();
+    };
+    auto schemeDescFor = [&](int n) -> QString {
+        const QString pts = schemePtsFor(n);
+        if (pts.isEmpty()) return QString();
+        return QStringLiteral("方案 %1：%2").arg(n).arg(pts);
     };
 
-    tryLoad(QStringLiteral("sweep_data_0.txt"), m_gainChart, m_powerChart,
-            m_sweepStamp, m_sweepN0, m_f0Min, m_f0Max);
-    tryLoad(QStringLiteral("sweep_data_1.txt"), m_gainChart1, m_powerChart1,
-            m_sweepStamp1, m_sweepN1, m_f1Min, m_f1Max);
+    // ---- 4) 重建选择框（仅当选项集合或方案文字变化时才重建）----
+    if (m_sweepCombo) {
+        QStringList labels;
+        for (int n : seqs) {
+            const QString d = schemeDescFor(n);
+            labels << (d.isEmpty()
+                       ? QStringLiteral("序列 %1").arg(n)
+                       : QStringLiteral("序列 %1 · %2").arg(n).arg(d));
+        }
+        const QString sig = labels.join(QLatin1Char('\n'));
+        if (sig != m_sweepComboSig) {
+            m_sweepComboSig = sig;
+            const QSignalBlocker block(m_sweepCombo);
+            m_sweepCombo->clear();
+            if (seqs.isEmpty()) {
+                m_sweepCombo->addItem(QStringLiteral("尚无跳变数据"), 0);
+                m_sweepCombo->setEnabled(false);
+                m_sweepSel = 0;
+            } else {
+                for (int i = 0; i < seqs.size(); ++i)
+                    m_sweepCombo->addItem(labels[i], seqs[i]);
+                m_sweepCombo->setEnabled(true);
+                int idx = seqs.indexOf(m_sweepSel);
+                if (idx < 0) {
+                    idx = 0;
+                    m_sweepSel = seqs.first();
+                    m_sweepStamp1 = QDateTime();   // 新选中序列，强制重读
+                }
+                m_sweepCombo->setCurrentIndex(idx);
+            }
+        }
+    }
 
-    if (!changed || !m_sweepHint) return;
+    // ---- 5) 读取当前所选跳变序列（下排）----
+    auto clearJumpCharts = [&]() {
+        m_sweepN1 = 0;
+        m_f1Min = m_f1Max = 0.0;
+        m_sweepStamp1 = QDateTime();
+        if (m_gainChart1) m_gainChart1->setData(QVector<QPointF>());
+        if (m_powerChart1) m_powerChart1->setData(QVector<QPointF>());
+        changed = true;
+    };
+    if (m_sweepSel > 0) {
+        const QFileInfo fi(dir + QStringLiteral("/sweep_data_%1.txt").arg(m_sweepSel));
+        if (!fi.exists()) {
+            if (m_sweepN1 != 0 || m_sweepStamp1.isValid()) clearJumpCharts();
+        } else if (fi.lastModified() != m_sweepStamp1) {
+            m_sweepStamp1 = fi.lastModified();
+            const int n = loadSweepFile(fi.filePath(), m_gainChart1, m_powerChart1,
+                                        &m_f1Min, &m_f1Max);
+            if (n > 0) {
+                m_sweepN1 = n;
+                changed = true;
+            } else {
+                // 半截/坏文件：清掉旧曲线，显示占位
+                m_sweepN1 = 0;
+                m_f1Min = m_f1Max = 0.0;
+                m_gainChart1->setData(QVector<QPointF>());
+                m_powerChart1->setData(QVector<QPointF>());
+                changed = true;
+            }
+        }
+    } else if (m_sweepN1 != 0 || m_sweepStamp1.isValid()) {
+        clearJumpCharts();
+    }
+
+    // ---- 6) 选择框下方显示最优方案；跳变行标题随所选序列与方案更新 ----
+    if (m_sweepBestLabel) {
+        if (bestSeq > 0) {
+            m_sweepBestLabel->setText(QStringLiteral("最优方案：方案 %1").arg(bestSeq));
+            m_sweepBestLabel->setToolTip(schemeDescFor(bestSeq));
+        } else {
+            m_sweepBestLabel->setText(QStringLiteral("最优方案：—"));
+            m_sweepBestLabel->setToolTip(QString());
+        }
+    }
+    if (m_sweepJumpCap) {
+        if (m_sweepSel > 0) {
+            const QString d = schemeDescFor(m_sweepSel);
+            QString cap = QStringLiteral("跳变结果 · 序列 %1").arg(m_sweepSel);
+            if (!d.isEmpty()) cap += QStringLiteral("（%1）").arg(d);
+            m_sweepJumpCap->setText(cap);
+        } else {
+            m_sweepJumpCap->setText(QStringLiteral("跳变结果（未生成）"));
+        }
+    }
+
+    if (!changed) return;
 
     // 上下两组共用同一频率轴，否则并排看曲线会因尺度不同而误判
     double lo = 1e300, hi = -1e300;
@@ -1173,17 +1342,20 @@ void guagua::refreshSweepCharts()
             if (c) c->setXRange(lo, hi);
     }
 
-    QString txt = m_sweepN0 > 0
-        ? QStringLiteral("均匀管 %1 点").arg(m_sweepN0)
-        : QStringLiteral("均匀管暂无");
-    txt += m_sweepN1 > 0
-        ? QStringLiteral(" · 单跳变 %1 点").arg(m_sweepN1)
-        : QStringLiteral(" · 单跳变暂无");
-
-    const QDateTime latest = m_sweepStamp1 > m_sweepStamp ? m_sweepStamp1 : m_sweepStamp;
-    if (latest.isValid())
-        txt += QStringLiteral(" · %1 更新").arg(latest.toString("HH:mm:ss"));
-    m_sweepHint->setText(txt);
+    if (m_sweepHint) {
+        QString txt = m_sweepN0 > 0
+            ? QStringLiteral("均匀管 %1 点").arg(m_sweepN0)
+            : QStringLiteral("均匀管暂无");
+        if (m_sweepSel > 0) {
+            txt += m_sweepN1 > 0
+                ? QStringLiteral(" · 序列 %1：%2 点").arg(m_sweepSel).arg(m_sweepN1)
+                : QStringLiteral(" · 序列 %1 暂无数据").arg(m_sweepSel);
+        }
+        const QDateTime latest = m_sweepStamp1 > m_sweepStamp ? m_sweepStamp1 : m_sweepStamp;
+        if (latest.isValid())
+            txt += QStringLiteral(" · %1 更新").arg(latest.toString("HH:mm:ss"));
+        m_sweepHint->setText(txt);
+    }
 }
 
 void guagua::pollProgress()
