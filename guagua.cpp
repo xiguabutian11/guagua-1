@@ -1034,6 +1034,45 @@ void guagua::onStartClicked()
     p.hf          = ui.lineEdit_10->text().toDouble();
     p.sweep_point = ui.lineEdit_11->text().toDouble();
 
+    // ---- 清掉上一次仿真的跳变数据，避免旧 sweep_data_N / 旧曲线残留 ----
+    {
+        const QString sesanDir = projectRoot() + QStringLiteral("/TAUAUTO/SESAN1/SESAN");
+        const QString jumpDir  = sesanDir + QStringLiteral("/tiaobian_try");
+        QDir jd(jumpDir);
+        if (jd.exists()) {
+            const QStringList oldFiles = jd.entryList(QDir::Files | QDir::Hidden | QDir::System);
+            for (const QString& name : oldFiles)
+                jd.remove(name);
+        }
+        QFile::remove(sesanDir + QStringLiteral("/jump_point.txt"));
+
+        // 同步清空扫频页状态：旧曲线、选择框、最优方案标注
+        m_sweepStamp = QDateTime();
+        m_sweepStamp1 = QDateTime();
+        m_sweepN0 = 0;
+        m_sweepN1 = 0;
+        m_f0Min = m_f0Max = 0.0;
+        m_f1Min = m_f1Max = 0.0;
+        m_sweepSel = 0;
+        m_sweepComboSig.clear();
+        if (m_gainChart)   m_gainChart->setData(QVector<QPointF>());
+        if (m_powerChart)  m_powerChart->setData(QVector<QPointF>());
+        if (m_gainChart1)  m_gainChart1->setData(QVector<QPointF>());
+        if (m_powerChart1) m_powerChart1->setData(QVector<QPointF>());
+        if (m_sweepCombo) {
+            const QSignalBlocker block(m_sweepCombo);
+            m_sweepCombo->clear();
+            m_sweepCombo->addItem(QStringLiteral("尚无跳变数据"), 0);
+            m_sweepCombo->setEnabled(false);
+        }
+        if (m_sweepBestLabel) {
+            m_sweepBestLabel->setText(QStringLiteral("最优方案：—"));
+            m_sweepBestLabel->setToolTip(QString());
+        }
+        if (m_sweepJumpCap) m_sweepJumpCap->setText(QStringLiteral("跳变结果（未生成）"));
+        if (m_sweepHint) m_sweepHint->setText(QStringLiteral("尚无扫频数据"));
+    }
+
     // ---- Disable button, show progress ----
     ui.pushButton->setEnabled(false);
     ui.pushButton->setText("计算中...");

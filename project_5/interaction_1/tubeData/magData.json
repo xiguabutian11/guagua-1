@@ -2,11 +2,11 @@
 	"magnetic" : 
 	[
 		{
-			"AMP" : 0.254,
+			"AMP" : 0.097,
 			"DcAMP" : 0.0,
 			"QuadAMP" : 0.0,
 			"begin" : 0.0,
-			"period" : 5.03
+			"period" : 9.29
 		}
 	]
 }
