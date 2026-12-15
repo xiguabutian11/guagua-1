@@ -18,7 +18,10 @@
 #include <QDesktopServices>
 #include <QUrl>
 #include <QPushButton>
+#include <QLineEdit>
+#include <QVector>
 #include <string>
+#include <vector>
 
 class HistoryPage;
 
@@ -33,6 +36,9 @@ struct SimulationParams {
     // 跳变策略（原为仿真中途的弹窗询问，改由界面选择）
     //   0 = 不执行跳变优化，1 = 执行单跳变优化（多跳变待实现）
     int jumpMode = 0;
+    // 跳变方案（「跳变设置」页）：每个元素 = 一组跳变点位置；
+    // 图片序列号由 TAUAUTO 按顺序自动生成 1,2,3...
+    std::vector<std::vector<int>> jumpTasks;
 };
 
 struct SimProgress {
@@ -85,6 +91,18 @@ private:
                        DispersionChartView* powerChart,
                        double* fLo = nullptr, double* fHi = nullptr);
     void setVal(const QString& key, double v, int prec = 3);
+    // ---- 跳变设置页（页 2）：方案行增删与编号 ----
+    void addJumpSchemeRow();
+    void removeJumpSchemeRow(QWidget* box);
+    void renumberJumpRows();
+
+    // 跳变方案行（顺序即图片序列号 - 1）
+    struct JumpSchemeRow {
+        QWidget*   box = nullptr;
+        QLabel*    nameLabel = nullptr;
+        QLabel*    seqLabel = nullptr;
+        QLineEdit* edit = nullptr;
+    };
 
     Ui::guaguaClass ui;
     SimulationThread* m_worker = nullptr;
@@ -112,6 +130,11 @@ private:
     double m_f1Min = 0.0, m_f1Max = 0.0;         // 单跳变频率范围（0 = 未知）
     QDateTime m_outTxtStamp;                    // output.txt 上次加载时的修改时间
     SimProgress m_lastProgress;                 // 上一次刷新时的进度快照（变化才重绘）
+    QList<JumpSchemeRow> m_jumpRows;            // 跳变设置页的方案行
+    QWidget*    m_jumpHost = nullptr;           // 方案列表容器
+    QVBoxLayout* m_jumpLayout = nullptr;        // 方案列表布局
+    QLabel*     m_jumpCountLabel = nullptr;     // 「已配置 N 个方案」
+    QLabel*     m_jumpEmptyHint = nullptr;      // 空列表提示
 
     // ---- 结果库（SQLite） ----
     SimDatabase* m_db = nullptr;                // 库句柄（程序目录 guagua.db）

@@ -1,6 +1,7 @@
 #pragma once
 #include <iostream>
 #include <string>
+#include <vector>
 
 // ====================== Real-time progress struct ======================
 // Written by simulation thread, read by GUI QTimer polling
@@ -45,6 +46,9 @@ struct SimulationParams {
     // Jump strategy chosen on the GUI page (replaces the mid-run MessageBox prompt)
     //   0 = skip jump optimization, 1 = run single-jump optimization
     int jumpMode = 0;
+    // Jump schemes (GUI "jump settings" page): each entry = one jump-point group.
+    // Image sequence numbers are generated in order as 1, 2, 3... in main.cpp
+    std::vector<std::vector<int>> jumpTasks;
 };
 
 // Locate the project root by walking up from the exe until a dir holding both

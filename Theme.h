@@ -241,6 +241,25 @@ inline void applyDarkTheme(QApplication& app)
         QPushButton#ghostBtn:hover { border-color: #3D4A5C; color: #D7DEE8; }
         QPushButton#ghostBtn:pressed { background-color: #232B38; }
 
+        /* ================= 跳变设置（方案列表） ================= */
+        QScrollArea#schemeScroll { background: transparent; border: none; }
+        QScrollArea#schemeScroll > QWidget > QWidget { background: transparent; }
+        QFrame#schemeRow {
+            background-color: #171C25;
+            border: 1px solid #2A3342;
+            border-radius: 8px;
+        }
+        QPushButton#delBtn {
+            background-color: #1F2632;
+            border: 1px solid #2E3949;
+            border-radius: 6px;
+            padding: 6px 14px;
+            color: #9AA5B5;
+            font-size: 10pt;
+        }
+        QPushButton#delBtn:hover { border-color: #8C4A4A; color: #F28B8B; }
+        QPushButton#delBtn:pressed { background-color: #232B38; }
+
         #statLabel { color: #8A94A6; font-size: 10pt; }
         #emptyHint { color: #556073; font-size: 11pt; }
 

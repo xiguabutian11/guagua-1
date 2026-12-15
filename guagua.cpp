@@ -7,6 +7,7 @@
 #include <QButtonGroup>
 #include <QFrame>
 #include <QGridLayout>
+#include <QScrollArea>
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -110,6 +111,37 @@ bool sameProgress(const SimProgress& a, const SimProgress& b)
         && a.att1_C == b.att1_C && a.att1_D == b.att1_D
         && a.att2_A == b.att2_A && a.att2_B == b.att2_B
         && a.att2_C == b.att2_C && a.att2_D == b.att2_D;
+}
+
+// 解析「2,8,15,19」形式的跳变点输入（逗号/空格/分号分隔均可）
+// 规则：至少 1 个整数，范围 0–19（对应 N_tiaobian 的速度曲线取点序号），不可重复
+bool parseJumpPoints(const QString& text, std::vector<int>& out, QString* err)
+{
+    out.clear();
+    const QStringList parts = text.split(QRegularExpression(QStringLiteral("[,\\s，、;；]+")),
+                                         Qt::SkipEmptyParts);
+    if (parts.isEmpty()) {
+        if (err) *err = QStringLiteral("请填写跳变点位置，例如 2,8,15,19");
+        return false;
+    }
+    for (const QString& s : parts) {
+        bool ok = false;
+        const int v = s.toInt(&ok);
+        if (!ok) {
+            if (err) *err = QStringLiteral("「%1」不是整数").arg(s);
+            return false;
+        }
+        if (v < 0 || v > 19) {
+            if (err) *err = QStringLiteral("跳变点 %1 超出范围（有效 0–19）").arg(v);
+            return false;
+        }
+        if (std::find(out.begin(), out.end(), v) != out.end()) {
+            if (err) *err = QStringLiteral("跳变点 %1 重复").arg(v);
+            return false;
+        }
+        out.push_back(v);
+    }
+    return true;
 }
 } // namespace
 
@@ -216,6 +248,7 @@ guagua::guagua(QWidget* parent)
     m_navList->setFrameShape(QFrame::NoFrame);
     for (const QString& t : { QString::fromUtf8("仿真概览"),
                               QString::fromUtf8("可选参数"),
+                              QString::fromUtf8("跳变设置"),
                               QString::fromUtf8("单周期色散结构"),
                               QString::fromUtf8("实时色散图"),
                               QString::fromUtf8("管长 · 截断 · 衰减"),
@@ -390,7 +423,70 @@ guagua::guagua(QWidget* parent)
         if (auto* b = tabGroup->button(idx)) b->setChecked(true);
     });
 
-    // ---------- 页 2：单周期色散结构（截面视图 + 参数卡片） ----------
+    // ---------- 页 2：跳变设置（单跳变方案列表） ----------
+    {
+        auto* w = new QWidget;
+        auto* l = new QVBoxLayout(w);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSpacing(14);
+
+        auto* t = new QLabel("跳变设置");
+        t->setObjectName("pageTitle");
+        l->addWidget(t);
+
+        auto* hint = new QLabel(
+            "每个方案 = 一组跳变点位置（速度曲线上的取点序号 0–19），可添加多个方案参与评分比较；"
+            "图片序列号按添加顺序自动生成，对应 tiaobian_try 下的 sweep_data_N / sweep_plot_N");
+        hint->setObjectName("pageSubtitle");
+        hint->setWordWrap(true);
+        l->addWidget(hint);
+
+        auto* bar = new QHBoxLayout;
+        bar->setSpacing(12);
+        auto* addBtn = new QPushButton("＋ 新增跳变方案");
+        addBtn->setObjectName("ghostBtn");
+        addBtn->setCursor(Qt::PointingHandCursor);
+        addBtn->setMinimumHeight(38);
+        connect(addBtn, &QPushButton::clicked, this, [this]() { addJumpSchemeRow(); });
+
+        m_jumpCountLabel = new QLabel;
+        m_jumpCountLabel->setObjectName("paramUnit");
+        bar->addWidget(addBtn);
+        bar->addWidget(m_jumpCountLabel, 1);
+        l->addLayout(bar);
+
+        auto* scroll = new QScrollArea;
+        scroll->setObjectName("schemeScroll");
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+        m_jumpHost = new QWidget(scroll);
+        m_jumpLayout = new QVBoxLayout(m_jumpHost);
+        m_jumpLayout->setContentsMargins(0, 0, 0, 0);
+        m_jumpLayout->setSpacing(10);
+
+        m_jumpEmptyHint = new QLabel("尚未添加跳变方案\n点击上方「＋ 新增跳变方案」开始配置");
+        m_jumpEmptyHint->setObjectName("emptyHint");
+        m_jumpEmptyHint->setAlignment(Qt::AlignCenter);
+        m_jumpEmptyHint->setMinimumHeight(160);
+        m_jumpLayout->addWidget(m_jumpEmptyHint);
+        m_jumpLayout->addStretch(1);
+
+        scroll->setWidget(m_jumpHost);
+        l->addWidget(scroll, 1);
+
+        auto* note = new QLabel(
+            "跳变点用逗号或空格分隔，例如 2,8,15,19；跳变策略选「不执行跳变优化」时本页不参与计算。");
+        note->setObjectName("paramUnit");
+        note->setWordWrap(true);
+        l->addWidget(note);
+
+        renumberJumpRows();
+        m_navStack->insertWidget(2, w);
+    }
+
+    // ---------- 页 3：单周期色散结构（截面视图 + 参数卡片） ----------
     {
         auto* w = new QWidget;
         auto* l = new QVBoxLayout(w);
@@ -435,10 +531,10 @@ guagua::guagua(QWidget* parent)
 
         l->addLayout(row, 1);
 
-        m_navStack->insertWidget(2, w);
+        m_navStack->insertWidget(3, w);
     }
 
-    // ---------- 页 3：实时色散图（频率-相速 / 频率-阻抗，读 output.txt） ----------
+    // ---------- 页 4：实时色散图（频率-相速 / 频率-阻抗，读 output.txt） ----------
     {
         auto* w = new QWidget;
         auto* l = new QVBoxLayout(w);
@@ -463,10 +559,10 @@ guagua::guagua(QWidget* parent)
         col->addWidget(m_kcChart, 1);
         l->addLayout(col, 1);
 
-        m_navStack->insertWidget(3, w);
+        m_navStack->insertWidget(4, w);
     }
 
-    // ---------- 页 3：管长 · 截断 · 衰减（侧视图 + 参数卡片） ----------
+    // ---------- 页 5：管长 · 截断 · 衰减（侧视图 + 参数卡片） ----------
     {
         auto* w = new QWidget;
         auto* l = new QVBoxLayout(w);
@@ -547,10 +643,10 @@ guagua::guagua(QWidget* parent)
 
         l->addStretch(1);
 
-        m_navStack->insertWidget(4, w);
+        m_navStack->insertWidget(5, w);
     }
 
-    // ---------- 页 5：输出功率扫频（均匀管曲线 + 跳变数据文件夹） ----------
+    // ---------- 页 6：输出功率扫频（均匀管曲线 + 跳变数据文件夹） ----------
     {
         auto* w = new QWidget;
         auto* l = new QVBoxLayout(w);
@@ -646,10 +742,10 @@ guagua::guagua(QWidget* parent)
         bar->addWidget(m_sweepHint, 1);
         l->addLayout(bar);
 
-        m_navStack->insertWidget(5, w);
+        m_navStack->insertWidget(6, w);
     }
 
-    // ---------- 页 6：历史记录（SQLite 结果库） ----------
+    // ---------- 页 7：历史记录（SQLite 结果库） ----------
     {
         m_db = new SimDatabase;
         QString dbErr;
@@ -664,7 +760,7 @@ guagua::guagua(QWidget* parent)
         }
 
         m_history = new HistoryPage(m_db);
-        m_navStack->insertWidget(6, m_history);
+        m_navStack->insertWidget(7, m_history);
     }
 
     // =============================================================
@@ -701,10 +797,10 @@ guagua::guagua(QWidget* parent)
         ui.stackedWidget->setCurrentIndex(1);   // 其他参数
     });
     connect(ui.action12, &QAction::triggered, this, [this]() {
-        m_navList->setCurrentRow(2);
+        m_navList->setCurrentRow(3);   // 单周期色散结构
     });
     connect(ui.action11, &QAction::triggered, this, [this]() {
-        m_navList->setCurrentRow(4);
+        m_navList->setCurrentRow(5);   // 管长 · 截断 · 衰减
     });
 
     // 启动时若 output.txt 已有历史数据，先加载一次色散曲线
@@ -752,6 +848,87 @@ guagua::guagua(QWidget* parent)
 guagua::~guagua()
 {}
 
+// ====================== 跳变设置页（页 2）：方案行增删 ======================
+void guagua::addJumpSchemeRow()
+{
+    if (!m_jumpLayout || !m_jumpHost) return;
+
+    auto* box = new QFrame(m_jumpHost);
+    box->setObjectName("schemeRow");
+    auto* h = new QHBoxLayout(box);
+    h->setContentsMargins(12, 8, 12, 8);
+    h->setSpacing(12);
+
+    auto* name = new QLabel;
+    name->setObjectName("paramName");
+    name->setMinimumWidth(62);
+
+    auto* seq = new QLabel;
+    seq->setObjectName("paramUnit");
+    seq->setMinimumWidth(84);
+
+    auto* edit = new QLineEdit;
+    edit->setPlaceholderText(QStringLiteral("例如 2,8,15,19"));
+    edit->setMinimumHeight(34);
+
+    auto* del = new QPushButton("删除");
+    del->setObjectName("delBtn");
+    del->setCursor(Qt::PointingHandCursor);
+    del->setMinimumHeight(34);
+
+    h->addWidget(name);
+    h->addWidget(seq);
+    h->addWidget(edit, 1);
+    h->addWidget(del);
+
+    JumpSchemeRow row;
+    row.box = box;
+    row.nameLabel = name;
+    row.seqLabel = seq;
+    row.edit = edit;
+    m_jumpRows.append(row);
+
+    // 插在末尾的 stretch 之前，保证方案行从上往下排列
+    m_jumpLayout->insertWidget(m_jumpLayout->count() - 1, box);
+
+    connect(del, &QPushButton::clicked, this, [this, box]() {
+        removeJumpSchemeRow(box);
+    });
+
+    renumberJumpRows();
+    edit->setFocus();
+}
+
+void guagua::removeJumpSchemeRow(QWidget* box)
+{
+    if (!m_jumpLayout) return;
+    for (int i = 0; i < m_jumpRows.size(); ++i) {
+        if (m_jumpRows[i].box == box) {
+            m_jumpRows.removeAt(i);
+            break;
+        }
+    }
+    m_jumpLayout->removeWidget(box);
+    box->deleteLater();
+    renumberJumpRows();
+}
+
+// 方案名与图片序列号按当前顺序重排（删除中间行后自动补位）
+void guagua::renumberJumpRows()
+{
+    for (int i = 0; i < m_jumpRows.size(); ++i) {
+        m_jumpRows[i].nameLabel->setText(QStringLiteral("方案 %1").arg(i + 1));
+        m_jumpRows[i].seqLabel->setText(QStringLiteral("图片序列 %1").arg(i + 1));
+    }
+    if (m_jumpCountLabel) {
+        m_jumpCountLabel->setText(m_jumpRows.isEmpty()
+            ? QStringLiteral("尚未添加跳变方案")
+            : QStringLiteral("已配置 %1 个方案").arg(m_jumpRows.size()));
+    }
+    if (m_jumpEmptyHint)
+        m_jumpEmptyHint->setVisible(m_jumpRows.isEmpty());
+}
+
 void guagua::onStartClicked()
 {
     if (m_worker && m_worker->isRunning()) {
@@ -780,6 +957,29 @@ void guagua::onStartClicked()
 
     // 跳变策略（界面选择，替代原仿真中途的弹窗询问）
     p.jumpMode = m_jumpCombo ? m_jumpCombo->currentData().toInt() : 0;   // 兜底：不跳变
+
+    // 跳变方案（跳变设置页，页 2）：仅单跳变模式要求配置
+    p.jumpTasks.clear();
+    if (p.jumpMode == 1) {
+        if (m_jumpRows.isEmpty()) {
+            m_navList->setCurrentRow(2);
+            QMessageBox::warning(this, QStringLiteral("缺少跳变方案"),
+                QStringLiteral("已选择「单跳变优化」，请先在「跳变设置」页添加至少一个跳变方案。"));
+            return;
+        }
+        for (int i = 0; i < m_jumpRows.size(); ++i) {
+            std::vector<int> pts;
+            QString err;
+            if (!parseJumpPoints(m_jumpRows[i].edit->text(), pts, &err)) {
+                m_navList->setCurrentRow(2);
+                m_jumpRows[i].edit->setFocus();
+                QMessageBox::warning(this, QStringLiteral("跳变方案有误"),
+                    QStringLiteral("方案 %1：%2").arg(i + 1).arg(err));
+                return;
+            }
+            p.jumpTasks.push_back(pts);
+        }
+    }
 
     // Tube working params — 必设参数（现位于仿真概览页）
     p.minfre = ui.lineEdit_3->text().toDouble();

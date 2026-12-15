@@ -250,20 +250,47 @@ int runSimulation(const SimulationParams& params){
 	}
 	vector<double> score_array;
 	
-	//========================测试===========================
-	vector<pair<vector<int>, double>> task_list = {
-	{{10}, 1},
-	{{2,8,15,19}, 2},
-	{ { 2,4,8,11,15,17,19 }, 3 }
-	};
+	//======================== 跳变方案 ===========================
+	// 界面「跳变设置」页给出每组跳变点位置；图片序列号按顺序自动生成 1,2,3...
+	vector<pair<vector<int>, double>> task_list;
+	if (!params.jumpTasks.empty()) {
+		for (size_t i = 0; i < params.jumpTasks.size(); ++i)
+			task_list.push_back({ params.jumpTasks[i], double(i + 1) });
+	} else {
+		// 界面未配置时回退到原默认方案（独立运行/旧调用兼容）
+		task_list = {
+			{{10}, 1},
+			{{2,8,15,19}, 2},
+			{{2,4,8,11,15,17,19}, 3}
+		};
+	}
 	vector<SweepData> tiaobian_1;
 	for (auto& task : task_list) {
 		tiaobian_1 = N_tiaobian(jiegou, cut_percent, guanzi_speed, LL, task.first, 20, 0, task.second);
 		double score = tiaobian_score(junyun_data, tiaobian_1);
 		score_array.push_back(score);
 	}
-	
-	// 单跳变评分完成（多跳变流程尚未定型），先安全返回，避免 exit() 终止宿主进程
+
+	// ---- 单跳变：选取得分最高的方案，生成最终结果并落盘 ----
+	if (!score_array.empty())
+	{
+		int max_seq = int(max_element(score_array.begin(), score_array.end()) - score_array.begin()) + 1;
+		std::cout << "最高得分序列号：" << max_seq << std::endl;
+		vector<SpeedPoint> need_speed_1 = Speed_need(guanzi_speed, cut_percent, 20);
+		vector<SweepData> tiaobian_2 = N_tiaobian(jiegou, cut_percent, guanzi_speed, LL,
+			task_list[(size_t)(max_seq - 1)].first, 20, 0, 1);
+		saveJumpPointsToTxt(
+			task_list[(size_t)(max_seq - 1)].first,
+			need_speed_1,
+			speed_point,
+			LL.tubeLength,
+			jiegou.L,
+			"jump_point.txt"
+		);
+		std::cout << "计算结束,结果已经保留到 gain_data.txt" << std::endl;
+		writeDataToFile("gain_data.txt", jiegou, LL.tubeLength, L_L, L_L_2, tiaobian_2);
+	}
+	// 多跳变流程尚未启用
 	return 0;
 
 	int max_seq;
